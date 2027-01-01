@@ -23,10 +23,25 @@ use v4_ontology::states::{ServerSupervisorEvent, ServerSupervisorState};
 
 const STATE_FILE_NAME: &str = "supervisor-state.json";
 const SERVER_LOG_FILE_NAME: &str = "server.log";
+const ONLY_PORT_ENV: &str = "ROUTECODEX_V4_ONLY_PORT";
 const DEFAULT_HEALTH_TIMEOUT_MS: u64 = 15_000;
 const POLL_INTERVAL_MS: u64 = 50;
 const CHILD_STOP_TIMEOUT_MS: u64 = 5_000;
 const LOG_TAIL_LINES: usize = 20;
+
+fn read_only_port_env() -> Option<u16> {
+    std::env::var(ONLY_PORT_ENV)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u16>().ok())
+        .filter(|port| *port > 0)
+}
+
+fn apply_only_port(cmd: &mut Command, only_port: Option<u16>) {
+    if let Some(port) = only_port.or_else(read_only_port_env) {
+        cmd.args(["--port", &port.to_string()]);
+        cmd.env(ONLY_PORT_ENV, port.to_string());
+    }
+}
 
 /// Listener endpoint persisted by the supervisor for multi-server health checks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -282,26 +297,27 @@ fn spawn_child(
     state_dir: &Path,
     generation: u64,
     supervisor_pid: u32,
+    only_port: Option<u16>,
 ) -> Result<Child, String> {
     let stdout_file = open_server_log_append(state_dir)?;
     let stderr_file = stdout_file
         .try_clone()
         .map_err(|err| format!("failed to clone server log handle: {err}"))?;
-    Command::new(exe_path)
-        .args(["server", "serve", "-c"])
+    let mut cmd = Command::new(exe_path);
+    cmd.args(["server", "serve", "-c"])
         .arg(config_path)
         .args(["--generation", &generation.to_string()])
         .env("ROUTECODEX_V4_SUPERVISOR_PID", supervisor_pid.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout_file))
-        .stderr(Stdio::from(stderr_file))
-        .spawn()
-        .map_err(|err| {
-            format!(
-                "failed to spawn child `{}` (gen {generation}): {err}",
-                exe_path.display()
-            )
-        })
+        .stderr(Stdio::from(stderr_file));
+    apply_only_port(&mut cmd, only_port);
+    cmd.spawn().map_err(|err| {
+        format!(
+            "failed to spawn child `{}` (gen {generation}): {err}",
+            exe_path.display()
+        )
+    })
 }
 
 async fn stop_child(child: &mut Child) -> Result<(), String> {
@@ -351,6 +367,19 @@ pub async fn run_supervisor_loop_multi(
     listeners: Vec<ListenerEndpoint>,
     exe_path: PathBuf,
 ) -> Result<(), String> {
+    let only_port = read_only_port_env();
+    run_supervisor_loop_multi_for_port(config_path, state_dir, listeners, exe_path, only_port).await
+}
+
+/// Long-running single-writer supervisor loop validating `/health` across ALL
+/// selected listeners on startup and `SIGUSR1` hot restarts, propagating `only_port`.
+pub async fn run_supervisor_loop_multi_for_port(
+    config_path: PathBuf,
+    state_dir: PathBuf,
+    listeners: Vec<ListenerEndpoint>,
+    exe_path: PathBuf,
+    only_port: Option<u16>,
+) -> Result<(), String> {
     if listeners.is_empty() {
         return Err("supervisor requires at least one listener endpoint".to_string());
     }
@@ -371,8 +400,8 @@ pub async fn run_supervisor_loop_multi(
     let mut sup_state =
         drive_step(ServerSupervisorState::Stopped, ServerSupervisorEvent::Start, generation, false)?
             .next_state;
-    log_supervisor_event(&state_dir, "supervisor_starting", generation, serde_json::json!({ "listeners": &listeners }));
-    let mut child = spawn_child(&exe_path, &config_path, &state_dir, generation, supervisor_pid)?;
+    log_supervisor_event(&state_dir, "supervisor_starting", generation, serde_json::json!({ "listeners": &listeners, "only_port": only_port }));
+    let mut child = spawn_child(&exe_path, &config_path, &state_dir, generation, supervisor_pid, only_port)?;
     if let Err(err) =
         wait_for_all_listeners_health(&listeners, generation, DEFAULT_HEALTH_TIMEOUT_MS).await
     {
@@ -401,7 +430,7 @@ pub async fn run_supervisor_loop_multi(
                 log_supervisor_event(&state_dir, "restart_requested", next_gen, serde_json::json!({ "prev_generation": generation, "healthy": healthy }));
                 sup_state = drive_step(sup_state, ServerSupervisorEvent::BeginDrain, generation, true)?.next_state;
                 stop_child(&mut child).await?;
-                let mut next_child = spawn_child(&exe_path, &config_path, &state_dir, next_gen, supervisor_pid)?;
+                let mut next_child = spawn_child(&exe_path, &config_path, &state_dir, next_gen, supervisor_pid, only_port)?;
                 if let Err(err) = wait_for_all_listeners_health(&listeners, next_gen, DEFAULT_HEALTH_TIMEOUT_MS).await {
                     let _ = stop_child(&mut next_child).await;
                     let _ = drive_step(sup_state, ServerSupervisorEvent::FatalError, next_gen, false);
@@ -465,6 +494,17 @@ pub async fn spawn_detached_supervisor(
     state_dir: &Path,
     timeout_ms: u64,
 ) -> Result<SupervisorStateRecord, String> {
+    spawn_detached_supervisor_for_port(exe_path, config_path, state_dir, timeout_ms, None).await
+}
+
+/// Spawn detached supervisor optionally pinned to a single listener `--port`.
+pub async fn spawn_detached_supervisor_for_port(
+    exe_path: &Path,
+    config_path: &Path,
+    state_dir: &Path,
+    timeout_ms: u64,
+    only_port: Option<u16>,
+) -> Result<SupervisorStateRecord, String> {
     let stdout_file = open_server_log_append(state_dir)?;
     let stderr_file = stdout_file
         .try_clone()
@@ -480,6 +520,7 @@ pub async fn spawn_detached_supervisor(
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file));
+    apply_only_port(&mut cmd, only_port);
     // SAFETY: setsid() is async-signal-safe and detaches the daemon into its own session.
     unsafe {
         cmd.pre_exec(|| {

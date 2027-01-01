@@ -22,7 +22,7 @@ use v4_config::ConfigManifest;
 use v4_protocol::{format_sse_frame, WireProtocol};
 use v4_router::HealthStore;
 
-use crate::candidate_plan::build_models_list_json;
+use crate::candidate_plan::{build_models_list_json, select_server_for_port};
 use crate::continuation_store::ContinuationStore;
 use crate::driver::{handle_proxy_request_with_session, AppState, DriverOutcome};
 use crate::images::handle_images_generations;
@@ -44,7 +44,7 @@ impl Drop for AbortEntryGuard {
 async fn get_health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(json!({
         "status": "ok",
-        "version": "v4-m6",
+        "version": "v4-m7",
         "generation": state.generation,
         "supervisor_pid": state.supervisor_pid,
         "server_id": state.server.id().as_str(),
@@ -355,17 +355,17 @@ async fn spawn_listener(
     Ok((axum_task, accept_task))
 }
 
-/// Run all enabled V4 HTTP/WS servers concurrently, sharing health and continuation stores.
+/// Run enabled V4 HTTP/WS servers concurrently (or a single server matching `only_port`).
 pub async fn run_server(
     manifest: ConfigManifest,
     generation: u64,
     supervisor_pid: u32,
+    only_port: Option<u16>,
 ) -> Result<(), String> {
-    let enabled = manifest.enabled_servers();
-    if enabled.is_empty() {
-        return Err("CFG_NO_ENABLED_SERVER: no enabled server in manifest".to_owned());
-    }
-    let servers: Vec<_> = enabled.into_iter().cloned().collect();
+    let servers: Vec<_> = select_server_for_port(&manifest, only_port)?
+        .into_iter()
+        .cloned()
+        .collect();
     let effective_generation = if generation == 0 { 1 } else { generation };
     let effective_supervisor_pid = if supervisor_pid == 0 {
         std::process::id()

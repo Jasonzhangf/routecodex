@@ -8,6 +8,7 @@ use v4_lifecycle::ListenerEndpoint;
 use v4_runtime::watch::{expand_home_path, resolve_config_path, run_watch};
 
 const LIFECYCLE_TIMEOUT_MS: u64 = 15_000;
+const ONLY_PORT_ENV: &str = "ROUTECODEX_V4_ONLY_PORT";
 
 #[derive(Debug, Parser)]
 #[command(name = "rccv4", about = "RouteCodex V4 runtime CLI")]
@@ -28,6 +29,8 @@ enum TopCommand {
         timeout_ms: u64,
         #[arg(long = "state-dir")]
         state_dir: Option<PathBuf>,
+        #[arg(long = "port")]
+        port: Option<u16>,
     },
     /// Hot-restart the running supervisor generation via SIGUSR1.
     Restart {
@@ -99,12 +102,16 @@ enum ServerCommand {
         config: PathBuf,
         #[arg(long = "state-dir")]
         state_dir: Option<PathBuf>,
+        #[arg(long = "port")]
+        port: Option<u16>,
     },
     Serve {
         #[arg(short = 'c', long = "config")]
         config: PathBuf,
         #[arg(long = "generation", default_value_t = 1)]
         generation: u64,
+        #[arg(long = "port")]
+        port: Option<u16>,
     },
     Status {
         #[arg(long = "state-dir")]
@@ -179,13 +186,38 @@ fn read_supervisor_pid_env() -> u32 {
         .unwrap_or_else(std::process::id)
 }
 
-fn load_listeners(config: &PathBuf) -> Result<(PathBuf, Vec<ListenerEndpoint>), String> {
-    let manifest = v4_config::load_config_manifest(config).map_err(|err| err.to_string())?;
-    let enabled = manifest.enabled_servers();
-    if enabled.is_empty() {
-        return Err("CFG_NO_ENABLED_SERVER: no enabled server in manifest".to_owned());
+fn resolve_only_port(explicit: Option<u16>) -> Result<Option<u16>, String> {
+    if let Some(port) = explicit {
+        if port == 0 {
+            return Err("ONLY_PORT_INVALID: --port must be > 0".to_owned());
+        }
+        return Ok(Some(port));
     }
-    let listeners = enabled
+    match std::env::var(ONLY_PORT_ENV) {
+        Ok(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            let port = trimmed
+                .parse::<u16>()
+                .map_err(|err| format!("ONLY_PORT_INVALID: {ONLY_PORT_ENV}=`{trimmed}`: {err}"))?;
+            if port == 0 {
+                return Err(format!("ONLY_PORT_INVALID: {ONLY_PORT_ENV} must be > 0"));
+            }
+            Ok(Some(port))
+        }
+        Err(_) => Ok(None),
+    }
+}
+
+fn load_listeners(
+    config: &PathBuf,
+    only_port: Option<u16>,
+) -> Result<(PathBuf, Vec<ListenerEndpoint>), String> {
+    let manifest = v4_config::load_config_manifest(config).map_err(|err| err.to_string())?;
+    let selected = v4_runtime::candidate_plan::select_server_for_port(&manifest, only_port)?;
+    let listeners = selected
         .into_iter()
         .map(|srv| ListenerEndpoint {
             server_id: srv.id().as_str().to_owned(),
@@ -197,7 +229,18 @@ fn load_listeners(config: &PathBuf) -> Result<(PathBuf, Vec<ListenerEndpoint>), 
     Ok((config_path, listeners))
 }
 
-fn run_start_foreground(config: PathBuf, state_dir: Option<PathBuf>) -> ExitCode {
+fn run_start_foreground(
+    config: PathBuf,
+    state_dir: Option<PathBuf>,
+    port: Option<u16>,
+) -> ExitCode {
+    let only_port = match resolve_only_port(port) {
+        Ok(val) => val,
+        Err(err) => {
+            eprintln!("{err}");
+            return ExitCode::from(1);
+        }
+    };
     let resolved_state_dir = match resolve_state_dir(state_dir) {
         Ok(dir) => dir,
         Err(err) => {
@@ -205,7 +248,7 @@ fn run_start_foreground(config: PathBuf, state_dir: Option<PathBuf>) -> ExitCode
             return ExitCode::from(1);
         }
     };
-    let (config_path, listeners) = match load_listeners(&config) {
+    let (config_path, listeners) = match load_listeners(&config, only_port) {
         Ok(pair) => pair,
         Err(err) => {
             eprintln!("{err}");
@@ -226,11 +269,12 @@ fn run_start_foreground(config: PathBuf, state_dir: Option<PathBuf>) -> ExitCode
             return ExitCode::from(1);
         }
     };
-    match runtime.block_on(v4_lifecycle::run_supervisor_loop_multi(
+    match runtime.block_on(v4_lifecycle::supervisor::run_supervisor_loop_multi_for_port(
         config_path,
         resolved_state_dir,
         listeners,
         exe_path,
+        only_port,
     )) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
@@ -240,7 +284,19 @@ fn run_start_foreground(config: PathBuf, state_dir: Option<PathBuf>) -> ExitCode
     }
 }
 
-fn run_start_detached(config: PathBuf, state_dir: Option<PathBuf>, timeout_ms: u64) -> ExitCode {
+fn run_start_detached(
+    config: PathBuf,
+    state_dir: Option<PathBuf>,
+    timeout_ms: u64,
+    port: Option<u16>,
+) -> ExitCode {
+    let only_port = match resolve_only_port(port) {
+        Ok(val) => val,
+        Err(err) => {
+            eprintln!("{err}");
+            return ExitCode::from(1);
+        }
+    };
     let resolved_state_dir = match resolve_state_dir(state_dir) {
         Ok(dir) => dir,
         Err(err) => {
@@ -248,7 +304,7 @@ fn run_start_detached(config: PathBuf, state_dir: Option<PathBuf>, timeout_ms: u
             return ExitCode::from(1);
         }
     };
-    let (config_path, _) = match load_listeners(&config) {
+    let (config_path, _) = match load_listeners(&config, only_port) {
         Ok(pair) => pair,
         Err(err) => {
             eprintln!("{err}");
@@ -269,11 +325,12 @@ fn run_start_detached(config: PathBuf, state_dir: Option<PathBuf>, timeout_ms: u
             return ExitCode::from(1);
         }
     };
-    match runtime.block_on(v4_lifecycle::spawn_detached_supervisor(
+    match runtime.block_on(v4_lifecycle::supervisor::spawn_detached_supervisor_for_port(
         &exe_path,
         &config_path,
         &resolved_state_dir,
         timeout_ms,
+        only_port,
     )) {
         Ok(record) => print_record(&record),
         Err(err) => {
@@ -283,7 +340,14 @@ fn run_start_detached(config: PathBuf, state_dir: Option<PathBuf>, timeout_ms: u
     }
 }
 
-fn run_server_serve(config: PathBuf, generation: u64) -> ExitCode {
+fn run_server_serve(config: PathBuf, generation: u64, port: Option<u16>) -> ExitCode {
+    let only_port = match resolve_only_port(port) {
+        Ok(val) => val,
+        Err(err) => {
+            eprintln!("{err}");
+            return ExitCode::from(1);
+        }
+    };
     let manifest = match v4_config::load_config_manifest(&config) {
         Ok(manifest) => manifest,
         Err(err) => {
@@ -303,6 +367,7 @@ fn run_server_serve(config: PathBuf, generation: u64) -> ExitCode {
         manifest,
         generation,
         supervisor_pid,
+        only_port,
     )) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
@@ -385,6 +450,7 @@ fn main() -> ExitCode {
             foreground,
             timeout_ms,
             state_dir,
+            port,
         } => {
             let cfg = match resolve_config_path(config) {
                 Ok(path) => path,
@@ -394,9 +460,9 @@ fn main() -> ExitCode {
                 }
             };
             if foreground {
-                run_start_foreground(cfg, state_dir)
+                run_start_foreground(cfg, state_dir, port)
             } else {
-                run_start_detached(cfg, state_dir, timeout_ms)
+                run_start_detached(cfg, state_dir, timeout_ms, port)
             }
         }
         TopCommand::Restart {
@@ -435,11 +501,21 @@ fn main() -> ExitCode {
             command: OntologyCommand::Inspect,
         } => print_json(&v4_runtime::run_ontology_inspect()),
         TopCommand::Server {
-            command: ServerCommand::Start { config, state_dir },
-        } => run_start_foreground(config, state_dir),
+            command:
+                ServerCommand::Start {
+                    config,
+                    state_dir,
+                    port,
+                },
+        } => run_start_foreground(config, state_dir, port),
         TopCommand::Server {
-            command: ServerCommand::Serve { config, generation },
-        } => run_server_serve(config, generation),
+            command:
+                ServerCommand::Serve {
+                    config,
+                    generation,
+                    port,
+                },
+        } => run_server_serve(config, generation, port),
         TopCommand::Server {
             command: ServerCommand::Status { state_dir },
         } => run_server_status(state_dir),

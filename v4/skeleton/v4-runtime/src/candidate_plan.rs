@@ -130,6 +130,23 @@ pub fn ordered_pool_names(classified: &RouteClassifyOutput) -> Vec<String> {
         .fold(Vec::new(), push_unique_pool)
 }
 
+fn resolve_available_model<'a>(
+    provider: &'a CompiledProvider,
+    pid: &ProviderId,
+    model: &'a str,
+    health: &HealthStore,
+) -> Option<&'a str> {
+    let fallback = find_first(provider.model_failover_models(), |candidate| {
+        logic::not(health.is_model_unavailable(pid, candidate.as_str()))
+    })
+    .map(String::as_str);
+    mux::mux2_owned(
+        health.is_model_unavailable(pid, model),
+        fallback,
+        Some(model),
+    )
+}
+
 fn expand_member_filtered(
     manifest: &ConfigManifest,
     health: &HealthStore,
@@ -147,44 +164,101 @@ fn expand_member_filtered(
                 .as_deref()
                 .and_then(|name| provider.interface(name))
                 .map_or(provider.protocol(), CompiledInterface::protocol);
-            let is_image = cmp::eq(eff_proto, EntryProtocol::OpenAiImages);
-            let keep = cmp::eq(is_image, want_images);
-            let vision = provider.model_supports_vision(model);
-            let entries = provider.auth_entries();
-            let single = || {
-                vec![ExpandedCandidate {
-                    spec: CandidateSpec::new(pid.clone(), model.to_owned(), String::new(), hstate)
-                        .with_vision(vision),
-                    interface: iface.clone(),
-                }]
-            };
-            let expanded = mux::mux2_owned(
-                entries.is_empty(),
-                single(),
-                entries
-                    .iter()
-                    .map(|entry| ExpandedCandidate {
-                        spec: CandidateSpec::new(
-                            pid.clone(),
-                            model.to_owned(),
-                            entry.alias().to_owned(),
-                            hstate,
+            let keep = cmp::eq(cmp::eq(eff_proto, EntryProtocol::OpenAiImages), want_images);
+            let resolved = resolve_available_model(provider, pid, model, health);
+            let expanded = mux::mux_opt_lazy(
+                resolved,
+                |eff_model| {
+                    let vision = provider.model_supports_vision(eff_model);
+                    let entries = provider.auth_entries();
+                    let single = || {
+                        mux::mux2_owned(
+                            health.is_key_cooling_down(pid, ""),
+                            Vec::new(),
+                            vec![ExpandedCandidate {
+                                spec: CandidateSpec::new(
+                                    pid.clone(),
+                                    eff_model.to_owned(),
+                                    String::new(),
+                                    hstate,
+                                )
+                                .with_vision(vision),
+                                interface: iface.clone(),
+                            }],
                         )
-                        .with_vision(vision),
-                        interface: iface.clone(),
-                    })
-                    .collect(),
+                    };
+                    mux::mux2_owned(
+                        entries.is_empty(),
+                        single(),
+                        entries
+                            .iter()
+                            .filter(|entry| logic::not(health.is_key_cooling_down(pid, entry.alias())))
+                            .map(|entry| ExpandedCandidate {
+                                spec: CandidateSpec::new(
+                                    pid.clone(),
+                                    eff_model.to_owned(),
+                                    entry.alias().to_owned(),
+                                    hstate,
+                                )
+                                .with_vision(vision),
+                                interface: iface.clone(),
+                            })
+                            .collect(),
+                    )
+                },
+                Vec::new,
             );
             mux::mux2_owned(keep, expanded, Vec::new())
         },
         || {
+            let skip = logic::or(want_images, health.is_model_unavailable(pid, model));
             mux::mux2_owned(
-                want_images,
+                skip,
                 Vec::new(),
                 vec![ExpandedCandidate {
                     spec: CandidateSpec::new(pid.clone(), model.to_owned(), String::new(), hstate),
                     interface: iface.clone(),
                 }],
+            )
+        },
+    )
+}
+
+/// Return `true` when `provider` has another enabled auth entry besides `failed_alias`
+/// that is not currently cooling down in `health`.
+pub fn provider_has_healthy_sibling_key(
+    provider: &CompiledProvider,
+    pid: &ProviderId,
+    failed_alias: &str,
+    health: &HealthStore,
+) -> bool {
+    any_match(provider.auth_entries(), |entry| {
+        logic::and(
+            cmp::ne(entry.alias(), failed_alias),
+            logic::not(health.is_key_cooling_down(pid, entry.alias())),
+        )
+    })
+}
+
+/// Select all enabled servers, or the single server matching `only_port`
+/// (searching disabled entries as well and failing closed when absent).
+pub fn select_server_for_port<'a>(
+    manifest: &'a ConfigManifest,
+    only_port: Option<u16>,
+) -> Result<Vec<&'a CompiledServer>, String> {
+    mux::mux_opt_lazy(
+        only_port,
+        |port| {
+            find_first(manifest.servers(), |srv| cmp::eq(srv.port(), port))
+                .map(|srv| vec![srv])
+                .ok_or_else(|| format!("CFG_PORT_NOT_FOUND: no server configured for port {port}"))
+        },
+        || {
+            let enabled = manifest.enabled_servers();
+            mux::mux2_owned(
+                enabled.is_empty(),
+                Err("CFG_NO_ENABLED_SERVER: no enabled server in manifest".to_owned()),
+                Ok(enabled),
             )
         },
     )
@@ -607,5 +681,60 @@ tiers = [[{ provider = "p_main", model = "m1" }]]
         assert_eq!(img_tiers[0][0].spec.provider_id.as_str(), "p_img");
         let chat_tiers = expand_all_tiers(&manifest, on, &health, &["image".to_owned()]);
         assert!(chat_tiers.is_empty());
+    }
+
+    #[test]
+    fn key_cooldown_model_failover_and_port_filter() {
+        let toml = r#"
+version = 2
+[providers.pk]
+protocol = "openai-chat"
+base_url = "https://example.invalid/pk/v1"
+models = ["m1", "m2"]
+[providers.pk.v3.model_failover]
+models = ["m2"]
+[providers.pk.auth]
+type = "api_key"
+[[providers.pk.auth.entries]]
+alias = "k1"
+api_key = "sk-1"
+[[providers.pk.auth.entries]]
+alias = "k2"
+api_key = "sk-2"
+[servers.on]
+enabled = true
+bind = "127.0.0.1"
+port = 15101
+endpoints = ["openai-chat"]
+[servers.on.routes.default]
+tiers = [[{ provider = "pk", model = "m1" }]]
+[servers.off]
+enabled = false
+bind = "127.0.0.1"
+port = 15102
+endpoints = ["openai-responses"]
+[servers.off.routes.default]
+tiers = [[{ provider = "pk", model = "m1" }]]
+"#;
+        let manifest = compile_manifest(toml);
+        let pid = ProviderId::parse("pk").expect("pid");
+        let prov = manifest.provider(&pid).expect("provider");
+        let on_srv = manifest.server(&v4_ontology::sealed::ServerId::parse("on").expect("sid")).expect("on");
+        let health = HealthStore::new();
+
+        assert!(provider_has_healthy_sibling_key(prov, &pid, "k1", &health));
+        health.mark_key_cooldown(&pid, "k2", 60_000);
+        assert!(!provider_has_healthy_sibling_key(prov, &pid, "k1", &health));
+        let expanded = expand_all_tiers(&manifest, on_srv, &health, &["default".to_owned()]);
+        assert_eq!((expanded[0].len(), expanded[0][0].spec.key_alias.as_str()), (1, "k1"));
+        health.mark_model_unavailable(&pid, "m1", 60_000);
+        let fb = expand_all_tiers(&manifest, on_srv, &health, &["default".to_owned()]);
+        assert_eq!(fb[0][0].spec.model, "m2");
+        health.mark_model_unavailable(&pid, "m2", 60_000);
+        assert!(expand_all_tiers(&manifest, on_srv, &health, &["default".to_owned()]).is_empty());
+
+        assert_eq!(select_server_for_port(&manifest, None).expect("en").len(), 1);
+        assert_eq!(select_server_for_port(&manifest, Some(15102)).expect("off")[0].id().as_str(), "off");
+        assert!(select_server_for_port(&manifest, Some(15999)).expect_err("miss").contains("CFG_PORT_NOT_FOUND"));
     }
 }

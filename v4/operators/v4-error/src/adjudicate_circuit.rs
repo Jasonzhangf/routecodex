@@ -75,7 +75,7 @@ pub enum ErrorPlan {
     AbortInvalidRequest,
 }
 
-const RECOVERABLE_HTTP_STATUSES: &[u16] = &[401, 403, 404, 408, 429];
+const RECOVERABLE_HTTP_STATUSES: &[u16] = &[400, 401, 403, 404, 408, 422, 429];
 
 // Fact vector: [is_request_invalid, is_recoverable_upstream, is_empty_502, has_remaining_candidate].
 // Covers all 2^4 = 16 combinations with mutually exclusive rows.

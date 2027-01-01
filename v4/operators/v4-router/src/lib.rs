@@ -181,6 +181,56 @@ mod tests {
     }
 
     #[test]
+    fn key_cooldown_isolates_siblings_and_expires_cleanly() {
+        let store = HealthStore::new();
+        let p = pid("p-multi-key");
+        let other = pid("p-other");
+
+        store.mark_key_cooldown(&p, "key2", 30);
+        assert!(store.is_key_cooling_down(&p, "key2"));
+        assert!(!store.is_key_cooling_down(&p, "key1"));
+        assert!(!store.is_key_cooling_down(&other, "key2"));
+
+        let eligible: Vec<CandidateSpec> = [
+            CandidateSpec::new(p.clone(), "m1".into(), "key1".into(), ProviderHealthState::Healthy),
+            CandidateSpec::new(p.clone(), "m1".into(), "key2".into(), ProviderHealthState::Healthy),
+        ]
+        .into_iter()
+        .filter(|c| !store.is_key_cooling_down(&c.provider_id, &c.key_alias))
+        .collect();
+        let dispatch = select_dispatch(RouteSelectInput::new(eligible, vec![], aid("att-key-iso")));
+        assert_eq!((dispatch.provider_id.as_str(), dispatch.key_alias.as_str()), ("p-multi-key", "key1"));
+
+        store.mark_key_cooldown(&p, "key3", 60_000);
+        assert!(store.is_key_cooling_down(&p, "key3"));
+        store.mark_key_cooldown(&p, "key3", 0);
+        assert!(!store.is_key_cooling_down(&p, "key3"));
+
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(!store.is_key_cooling_down(&p, "key2"));
+    }
+
+    #[test]
+    fn model_unavailable_cooldown_isolates_models_and_expires_cleanly() {
+        let store = HealthStore::new();
+        let p = pid("p-model-404");
+        let other = pid("p-other-provider");
+
+        store.mark_model_unavailable(&p, "missing-model", 30);
+        assert!(store.is_model_unavailable(&p, "missing-model"));
+        assert!(!store.is_model_unavailable(&p, "healthy-model"));
+        assert!(!store.is_model_unavailable(&other, "missing-model"));
+
+        store.mark_model_unavailable(&p, "temp-404", 60_000);
+        assert!(store.is_model_unavailable(&p, "temp-404"));
+        store.mark_model_unavailable(&p, "temp-404", 0);
+        assert!(!store.is_model_unavailable(&p, "temp-404"));
+
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(!store.is_model_unavailable(&p, "missing-model"));
+    }
+
+    #[test]
     fn session_affinity_pin_and_failover_clear() {
         let store = HealthStore::new();
         assert_eq!(store.pinned_route("sess-42"), None);

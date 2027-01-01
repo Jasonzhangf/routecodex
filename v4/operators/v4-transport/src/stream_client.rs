@@ -20,28 +20,44 @@ fn has_non_empty_str(obj: &Value, key: &str) -> bool {
         .is_some_and(|s| !s.is_empty())
 }
 
+/// Return true if a Responses API output item represents deliverable assistant output.
+pub fn is_deliverable_responses_item(item: &Value) -> bool {
+    match item.get("type").and_then(Value::as_str).unwrap_or("") {
+        "function_call"
+        | "custom_tool_call"
+        | "mcp_call"
+        | "web_search_call"
+        | "agent_message" => true,
+        "message" => item
+            .get("content")
+            .and_then(Value::as_array)
+            .is_some_and(|parts| {
+                parts.iter().any(|p| {
+                    has_non_empty_str(p, "text") || has_non_empty_str(p, "refusal")
+                })
+            }),
+        _ => false,
+    }
+}
+
 fn is_deliverable_responses_event(ev: &str, chunk: &Value) -> bool {
     match ev {
         "response.output_text.delta"
         | "response.refusal.delta"
-        | "response.function_call_arguments.delta" => has_non_empty_str(chunk, "delta"),
-        "response.output_item.done" => {
-            let Some(item) = chunk.get("item") else {
-                return false;
-            };
-            match item.get("type").and_then(Value::as_str).unwrap_or("") {
-                "function_call" => true,
-                "message" => item
-                    .get("content")
-                    .and_then(Value::as_array)
-                    .is_some_and(|parts| {
-                        parts.iter().any(|p| {
-                            has_non_empty_str(p, "text") || has_non_empty_str(p, "refusal")
-                        })
-                    }),
-                _ => false,
-            }
-        }
+        | "response.function_call_arguments.delta"
+        | "response.custom_tool_call_input.delta" => has_non_empty_str(chunk, "delta"),
+        "response.output_text.done" => has_non_empty_str(chunk, "text"),
+        "response.refusal.done" => has_non_empty_str(chunk, "refusal"),
+        "response.function_call_arguments.done" => has_non_empty_str(chunk, "arguments"),
+        "response.custom_tool_call_input.done" => has_non_empty_str(chunk, "input"),
+        "response.output_item.added" | "response.output_item.done" => chunk
+            .get("item")
+            .is_some_and(is_deliverable_responses_item),
+        "response.completed" | "response.incomplete" => chunk
+            .get("response")
+            .and_then(|r| r.get("output"))
+            .and_then(Value::as_array)
+            .is_some_and(|items| items.iter().any(is_deliverable_responses_item)),
         _ => false,
     }
 }

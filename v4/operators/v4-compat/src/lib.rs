@@ -4,6 +4,7 @@
 mod apply_circuit;
 mod profiles;
 mod restore;
+mod sanitize;
 
 pub use apply_circuit::{
     v4_compat_apply_circuit, CompatApplyInput, CompatApplyOutput, V4CompatApplyColdPolicy,
@@ -14,6 +15,7 @@ pub use restore::{
     restore_compat_response, restore_tool_namespace, sanitize_tool_namespace,
     CUSTOM_TOOL_WIRE_PREFIX,
 };
+pub use sanitize::{normalize_responses_function_tools, strip_foreign_encrypted_content};
 pub use v4_ontology::sealed::ProviderId;
 
 #[cfg(test)]
@@ -358,5 +360,103 @@ mod tests {
         assert_eq!(out.body["max_tokens"], 111);
         assert!(out.body["meta"].get("a/b~c").is_none());
         assert_eq!(out.body["meta"]["ok"], true);
+    }
+
+    #[test]
+    fn strip_foreign_encrypted_content_handles_reasoning_and_agent_message() {
+        let body = json!({
+            "model": "gpt-5",
+            "input": [
+                {
+                    "type": "reasoning",
+                    "summary": [{ "type": "summary_text", "text": "s" }],
+                    "encrypted_content": "cipher-r1"
+                },
+                {
+                    "type": "agent_message",
+                    "content": [
+                        { "type": "encrypted_content", "data": "cipher-a1" },
+                        { "type": "input_text", "text": "keep-me" }
+                    ]
+                },
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{ "type": "input_text", "text": "hi" }]
+                }
+            ]
+        });
+
+        let stripped = strip_foreign_encrypted_content(body.clone(), true).expect("mixed ok");
+        assert_eq!(stripped["model"], "gpt-5");
+        assert!(stripped["input"][0].get("encrypted_content").is_none());
+        assert_eq!(stripped["input"][0]["summary"][0]["text"], "s");
+        assert_eq!(stripped["input"][1]["content"], json!([{ "type": "input_text", "text": "keep-me" }]));
+        assert_eq!(stripped["input"][2], body["input"][2]);
+
+        let preserved = strip_foreign_encrypted_content(body, false).expect("preserve ok");
+        assert!(preserved["input"][0].get("encrypted_content").is_none());
+        assert_eq!(preserved["input"][1]["content"].as_array().unwrap().len(), 2);
+
+        let cipher_only = json!({
+            "input": [{
+                "type": "agent_message",
+                "content": [{ "type": "encrypted_content", "data": "only-cipher" }]
+            }]
+        });
+        assert_eq!(
+            strip_foreign_encrypted_content(cipher_only, true),
+            Err("COMPAT_INCOMPATIBLE_CIPHER_ONLY".to_owned())
+        );
+
+        let empty_agent = json!({
+            "input": [{ "type": "agent_message", "content": [] }]
+        });
+        assert!(strip_foreign_encrypted_content(empty_agent, true).is_ok());
+    }
+
+    #[test]
+    fn normalize_responses_function_tools_flattens_nested_and_preserves_flat_and_custom() {
+        let already_flat = json!({
+            "type": "function",
+            "name": "flat_tool",
+            "description": "already flat",
+            "parameters": { "type": "object", "properties": { "q": { "type": "string" } } },
+            "strict": true,
+            "extra": "preserved"
+        });
+        let custom_tool = json!({ "type": "web_search", "search_context_size": "low" });
+        let body = json!({
+            "model": "gpt-5",
+            "tools": [
+                {
+                    "type": "function",
+                    "description": "outer desc",
+                    "function": {
+                        "name": "nested_fn",
+                        "description": "inner desc",
+                        "parameters": { "type": "object", "properties": { "x": { "type": "integer" } } },
+                        "strict": false
+                    }
+                },
+                already_flat.clone(),
+                custom_tool.clone()
+            ]
+        });
+
+        let out = normalize_responses_function_tools(body);
+        assert_eq!(out["model"], "gpt-5");
+        assert_eq!(
+            out["tools"][0],
+            json!({
+                "type": "function",
+                "name": "nested_fn",
+                "description": "outer desc",
+                "parameters": { "type": "object", "properties": { "x": { "type": "integer" } } },
+                "strict": false
+            })
+        );
+        assert_eq!(out["tools"][1], already_flat);
+        assert_eq!(out["tools"][2], custom_tool);
     }
 }

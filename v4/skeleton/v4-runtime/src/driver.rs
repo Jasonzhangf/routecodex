@@ -12,7 +12,8 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, Notify};
 use uuid::Uuid;
 use v4_compat::{
-    restore_compat_response, v4_compat_apply_circuit, CompatApplyInput, DEFAULT_COMPAT_APPLY_POLICY,
+    normalize_responses_function_tools, restore_compat_response, strip_foreign_encrypted_content,
+    v4_compat_apply_circuit, CompatApplyInput, DEFAULT_COMPAT_APPLY_POLICY,
 };
 use v4_config::{CompiledProvider, CompiledServer, ConfigManifest};
 use v4_error::{
@@ -46,8 +47,8 @@ use crate::candidate_plan::{
     auth_scheme_for_protocol, classify_route, effective_residence_timeout_ms, expand_all_tiers,
     extract_session_key, find_interface_override, has_remaining_after,
     is_direct_streaming_eligible, next_failover_model, ordered_pool_names,
-    plan_attempt_candidates, resolve_effective_target, should_stream_upstream,
-    success_health_event,
+    plan_attempt_candidates, provider_has_healthy_sibling_key, resolve_effective_target,
+    should_stream_upstream, success_health_event,
 };
 use crate::continuation_store::ContinuationStore;
 
@@ -138,6 +139,22 @@ pub(crate) fn resolve_provider_key(
     )
 }
 
+fn clear_pin_if_matches(state: &AppState, pid: &ProviderId, session_key: Option<&str>) {
+    if let Some(sk) = session_key {
+        if state.health_store.pinned_route(sk).map(|(p, _, _)| p).as_ref() == Some(pid) {
+            state.health_store.clear_pin(sk);
+        }
+    }
+}
+
+fn retry_route(
+    exec_state: SealedState<RequestExecutionState>,
+) -> Result<SealedState<RequestExecutionState>, DriverOutcome> {
+    step_exec(exec_state, RequestExecutionEvent::Recover)
+        .and_then(|s| step_exec(s, RequestExecutionEvent::RetryRoute))
+        .map_err(|reason| DriverOutcome::TransportAbort { reason })
+}
+
 fn apply_recovery_directive(
     state: &AppState,
     excluded: &mut Vec<ProviderId>,
@@ -146,11 +163,7 @@ fn apply_recovery_directive(
     session_key: Option<&str>,
 ) {
     if let Some(pid) = exclude_provider {
-        if let Some(sk) = session_key {
-            if state.health_store.pinned_route(sk).map(|(p, _, _)| p).as_ref() == Some(&pid) {
-                state.health_store.clear_pin(sk);
-            }
-        }
+        clear_pin_if_matches(state, &pid, session_key);
         if let Some(event) = health_event {
             let _ = state.health_store.apply_event(&pid, event);
         }
@@ -186,9 +199,7 @@ fn recover_or_abort(
             ..
         }) => {
             apply_recovery_directive(state, excluded, exclude_provider, health_event, session_key);
-            step_exec(exec_state, RequestExecutionEvent::Recover)
-                .and_then(|s| step_exec(s, RequestExecutionEvent::RetryRoute))
-                .map_err(|reason| DriverOutcome::TransportAbort { reason })
+            retry_route(exec_state)
         }
         Ok(ErrorSettlementOutcome::TerminalAbort(term)) => {
             let reason = match detail {
@@ -297,6 +308,11 @@ fn build_outbound_request(
         })
         .map_err(|err| format!("COMPAT_APPLY_FAILED: {err}"))?;
     let mut body = compat_out.body;
+    if target_protocol == WireProtocol::OpenAiResponses {
+        body = normalize_responses_function_tools(body);
+        let strip_agent_cipher = compat_profile == Some("responses:xingchiapi-agent-message");
+        body = strip_foreign_encrypted_content(body, strip_agent_cipher)?;
+    }
     if target_protocol != WireProtocol::GeminiChat {
         if let Some(obj) = body.as_object_mut() {
             obj.insert("stream".to_owned(), Value::Bool(upstream_stream));
@@ -385,7 +401,7 @@ fn prepare_provider_attempt(
         entry_protocol, target_protocol, &base_url, compat_profile.as_deref(),
         timeout_ms, provider_cfg.headers().to_vec(), model, req_body, api_key, upstream_stream,
     )
-    .map_err(|err| (false, err))?;
+    .map_err(|err| (err.starts_with("COMPAT_INCOMPATIBLE_CIPHER_ONLY"), err))?;
     Ok((target_protocol, compat_profile, upstream_stream, wire_req))
 }
 
@@ -587,11 +603,9 @@ pub async fn handle_proxy_request_with_session(
                                 )
                             {
                                 refill_count = next_refill_count;
-                                exec_state = match step_exec(exec_state, RequestExecutionEvent::Recover)
-                                    .and_then(|s| step_exec(s, RequestExecutionEvent::RetryRoute))
-                                {
+                                exec_state = match retry_route(exec_state) {
                                     Ok(next) => next,
-                                    Err(reason) => return DriverOutcome::TransportAbort { reason },
+                                    Err(outcome) => return outcome,
                                 };
                                 continue;
                             }
@@ -609,6 +623,7 @@ pub async fn handle_proxy_request_with_session(
                 let hint = sanitize_error_hint(&body);
                 log_attempt(&state, entry_protocol, &provider_id, &effective_model, &dispatch.key_alias, want_stream, status, started, Some(hint.as_str()));
                 if status == 404 {
+                    state.health_store.mark_model_unavailable(&provider_id, &effective_model, 300_000);
                     failed_models.push((provider_id.clone(), effective_model.clone()));
                     if let Some(fallback_model) = state
                         .manifest
@@ -616,14 +631,27 @@ pub async fn handle_proxy_request_with_session(
                         .and_then(|cfg| next_failover_model(cfg, &provider_id, &failed_models))
                     {
                         model_overrides.insert(provider_id, fallback_model.to_owned());
-                        exec_state = match step_exec(exec_state, RequestExecutionEvent::Recover)
-                            .and_then(|s| step_exec(s, RequestExecutionEvent::RetryRoute))
-                        {
+                        exec_state = match retry_route(exec_state) {
                             Ok(next) => next,
-                            Err(reason) => return DriverOutcome::TransportAbort { reason },
+                            Err(outcome) => return outcome,
                         };
                         continue;
                     }
+                } else if status == 401 || status == 403 {
+                    state.health_store.mark_key_cooldown(&provider_id, &dispatch.key_alias, 300_000);
+                    let has_sibling = state.manifest.provider(&provider_id).is_some_and(|cfg| {
+                        provider_has_healthy_sibling_key(cfg, &provider_id, &dispatch.key_alias, &state.health_store)
+                    });
+                    if has_sibling {
+                        clear_pin_if_matches(&state, &provider_id, session_key.as_deref());
+                        exec_state = match retry_route(exec_state) {
+                            Ok(next) => next,
+                            Err(outcome) => return outcome,
+                        };
+                        continue;
+                    }
+                } else if status == 429 {
+                    state.health_store.mark_key_cooldown(&provider_id, &dispatch.key_alias, 60_000);
                 }
                 ErrorSourceFacts {
                     kind: ErrorSourceKind::UpstreamHttp, status: Some(status),
