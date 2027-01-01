@@ -16,8 +16,9 @@ pub use auth_circuit::{
     v4_config_auth_adjudicate_circuit, AuthEntryFacts, V4ConfigAuthColdPolicy, V4L0AuthColdPolicy,
 };
 pub use compiled::{
-    CompiledAuthEntry, CompiledConcurrencyPolicy, CompiledInterface, CompiledProvider,
-    CompiledRouteMember, CompiledServer, DEFAULT_ACQUIRE_TIMEOUT_MS, DEFAULT_STALE_LEASE_MS,
+    CompiledAccountRotation, CompiledAuthEntry, CompiledConcurrencyPolicy, CompiledInterface,
+    CompiledProvider, CompiledRouteMember, CompiledServer, DEFAULT_ACQUIRE_TIMEOUT_MS,
+    DEFAULT_ROTATION_PERIOD_MS, DEFAULT_STALE_LEASE_MS,
 };
 pub use io::{check_config_file, load_config_manifest};
 pub use manifest::{
@@ -315,5 +316,58 @@ tiers = [[{ provider = "openai_main", model = "gpt-4o-mini" }]]
             "models = [\"gpt-4o-mini\"]\n[providers.openai_main.concurrency]\nmaxInFlight = 2\nbackoffLadderMs = [100, 0]",
         );
         assert_eq!(run_publish(&zero_ladder).expect_err("zero ladder").code(), "CFG_INVALID_CONCURRENCY");
+    }
+
+    #[test]
+    fn account_rotation_and_turn_limit_compile_and_fail_closed() {
+        use v4_ontology::sealed::ProviderId;
+
+        let toml = r#"
+version = 2
+[providers.rot]
+protocol = "openai-responses"
+base_url = "https://example.invalid/v1"
+[providers.rot.models.m1]
+exclude_at_estimated_turns = 95
+[providers.rot.v3.account_rotation]
+members = ["k1", "k2", "k3"]
+period_ms = 14400000
+active_size = 2
+[providers.rot.auth]
+type = "api_key"
+[[providers.rot.auth.entries]]
+alias = "k1"
+api_key = "sk-1"
+[[providers.rot.auth.entries]]
+alias = "k2"
+api_key = "sk-2"
+[[providers.rot.auth.entries]]
+alias = "k3"
+api_key = "sk-3"
+[servers.main]
+enabled = true
+bind = "127.0.0.1"
+port = 14444
+endpoints = ["openai-responses"]
+[servers.main.routes.default]
+tiers = [[{ provider = "rot", model = "m1" }]]
+"#;
+        let m = run_publish(toml).expect("valid rotation config");
+        let p = m.provider(&ProviderId::parse("rot").unwrap()).unwrap();
+        let rot = p.account_rotation().expect("rotation compiled");
+        assert_eq!(rot.members(), &["k1", "k2", "k3"]);
+        assert_eq!(rot.period_ms(), 14_400_000);
+        assert_eq!(rot.active_size(), 2);
+        assert_eq!(p.model_turn_limit("m1"), Some(95));
+        assert_eq!(p.model_turn_limit("other"), None);
+
+        let dup = toml.replace(r#"["k1", "k2", "k3"]"#, r#"["k1", "k1"]"#);
+        assert_eq!(run_publish(&dup).expect_err("dup members").code(), "CFG_INVALID_ACCOUNT_ROTATION");
+        let zero_period = toml.replace("period_ms = 14400000", "period_ms = 0");
+        assert_eq!(run_publish(&zero_period).expect_err("zero period").code(), "CFG_INVALID_ACCOUNT_ROTATION");
+        let zero_size = toml.replace("active_size = 2", "active_size = 0");
+        assert_eq!(run_publish(&zero_size).expect_err("zero active_size").code(), "CFG_INVALID_ACCOUNT_ROTATION");
+        let zero_turn = toml.replace("exclude_at_estimated_turns = 95", "exclude_at_estimated_turns = 0");
+        assert_eq!(run_publish(&zero_turn).expect_err("zero turn limit").code(), "CFG_INVALID_TURN_LIMIT");
     }
 }

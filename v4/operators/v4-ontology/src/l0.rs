@@ -3,8 +3,10 @@
 
 use crate::sealed::{ObjectStateSpec, SealedState};
 use pipeline_runtime::operators::{
+    cmp,
     flag_lut::{self, FlagRow, FlagRowPolicy, Tagged},
     fsm::TransitionRow,
+    lut,
 };
 
 /// Cold policy supplying a static FSM transition table for one managed object.
@@ -31,6 +33,26 @@ where
     A: Copy + 'static,
 {
     state.advance(cold.transitions(), event).map_err(str::to_owned)
+}
+
+/// Shared L0 helper resolving a decision enum to its FSM event through a unique
+/// KV mapping slice and stepping `S::INITIAL`.
+pub fn l0_lookup_and_step_fsm<C, D, P, S, E, A>(
+    cold: &C,
+    event_map: &[(D, E)],
+    verdict: Tagged<D, P>,
+) -> Result<Tagged<D, P>, String>
+where
+    C: V4L0FsmTransitionPolicy<S, E, A>,
+    D: Copy + PartialEq + 'static,
+    S: ObjectStateSpec,
+    E: Copy + PartialEq + 'static,
+    A: Copy + 'static,
+{
+    let (_, event) = lut::lookup_unique(event_map, |(candidate, _)| cmp::eq(*candidate, verdict.value))
+        .map_err(str::to_owned)?;
+    let _ = l0_fsm_transition(cold, SealedState::<S>::init(), *event)?;
+    Ok(verdict)
 }
 
 /// Cold policy supplying a static boolean PLA truth table.

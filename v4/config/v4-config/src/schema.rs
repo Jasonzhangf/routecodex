@@ -49,9 +49,21 @@ pub(crate) struct RawModelFailoverConfig {
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
+pub(crate) struct RawAccountRotationConfig {
+    #[serde(default)]
+    pub(crate) members: Vec<String>,
+    #[serde(alias = "periodMs", default)]
+    pub(crate) period_ms: Option<u64>,
+    #[serde(alias = "activeSize", default)]
+    pub(crate) active_size: Option<usize>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
 pub(crate) struct RawProviderV3Config {
     #[serde(default)]
     pub(crate) model_failover: Option<RawModelFailoverConfig>,
+    #[serde(alias = "accountRotation", default)]
+    pub(crate) account_rotation: Option<RawAccountRotationConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -320,6 +332,7 @@ pub(crate) struct ExtractedProviderMeta {
     pub(crate) capabilities: Vec<String>,
     pub(crate) vision_models: BTreeSet<String>,
     pub(crate) non_vision_models: BTreeSet<String>,
+    pub(crate) model_turn_limits: BTreeMap<String, u64>,
     pub(crate) provider_vision_capable: bool,
 }
 
@@ -358,6 +371,7 @@ pub(crate) fn extract_provider_meta(raw: &RawProviderConfig) -> ExtractedProvide
     let mut models = Vec::new();
     let mut vision_models = BTreeSet::new();
     let mut non_vision_models = BTreeSet::new();
+    let mut model_turn_limits = BTreeMap::new();
     match &raw.models {
         Some(RawModelsSpec::List(list)) => {
             for m in list {
@@ -369,6 +383,13 @@ pub(crate) fn extract_provider_meta(raw: &RawProviderConfig) -> ExtractedProvide
                 let id = model_id.trim().to_string();
                 models.push(id.clone());
                 if let Some(obj) = spec.as_object() {
+                    if let Some(limit) = obj
+                        .get("exclude_at_estimated_turns")
+                        .or_else(|| obj.get("excludeAtEstimatedTurns"))
+                        .and_then(Value::as_u64)
+                    {
+                        model_turn_limits.insert(id.clone(), limit);
+                    }
                     let mut saw_true = false;
                     let mut saw_false = false;
                     for key in ["supportsVision", "supportsImages", "multimodal"] {
@@ -408,6 +429,7 @@ pub(crate) fn extract_provider_meta(raw: &RawProviderConfig) -> ExtractedProvide
         capabilities: caps.into_iter().collect(),
         vision_models,
         non_vision_models,
+        model_turn_limits,
         provider_vision_capable,
     }
 }

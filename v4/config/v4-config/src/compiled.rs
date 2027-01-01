@@ -7,8 +7,8 @@
 use crate::manifest::ConfigError;
 use crate::schema::{
     effective_base_url, effective_protocol, extract_provider_meta, normalize_auth_entries,
-    resolve_member_ref, RawAuthEntry, RawConcurrencyConfig, RawProviderConfig,
-    RawProviderInterface, RawRouteMember, RawServerConfig,
+    resolve_member_ref, RawAccountRotationConfig, RawAuthEntry, RawConcurrencyConfig,
+    RawProviderConfig, RawProviderInterface, RawRouteMember, RawServerConfig,
 };
 use crate::synth_circuit::{
     v4_config_synthesize_default_pool_circuit, RoutePoolsFacts, DEFAULT_POOL_SYNTH_POLICY,
@@ -83,6 +83,29 @@ impl CompiledInterface {
 
 pub const DEFAULT_ACQUIRE_TIMEOUT_MS: u64 = 60_000;
 pub const DEFAULT_STALE_LEASE_MS: u64 = 300_000;
+pub const DEFAULT_ROTATION_PERIOD_MS: u64 = 3_600_000;
+
+/// Compiled provider account-rotation sliding window policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledAccountRotation {
+    members: Vec<String>,
+    period_ms: u64,
+    active_size: usize,
+}
+
+impl CompiledAccountRotation {
+    pub fn members(&self) -> &[String] {
+        &self.members
+    }
+
+    pub fn period_ms(&self) -> u64 {
+        self.period_ms
+    }
+
+    pub fn active_size(&self) -> usize {
+        self.active_size
+    }
+}
 
 /// Compiled provider concurrency admission and queue-wait policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,6 +156,8 @@ pub struct CompiledProvider {
     concurrency: CompiledConcurrencyPolicy,
     upstream_stream_mode: UpstreamStreamMode,
     model_failover_models: Vec<String>,
+    account_rotation: Option<CompiledAccountRotation>,
+    model_turn_limits: BTreeMap<String, u64>,
     vision_models: BTreeSet<String>,
     non_vision_models: BTreeSet<String>,
     provider_vision_capable: bool,
@@ -197,6 +222,14 @@ impl CompiledProvider {
 
     pub fn model_failover_models(&self) -> &[String] {
         &self.model_failover_models
+    }
+
+    pub fn account_rotation(&self) -> Option<&CompiledAccountRotation> {
+        self.account_rotation.as_ref()
+    }
+
+    pub fn model_turn_limit(&self, model: &str) -> Option<u64> {
+        self.model_turn_limits.get(model.trim()).copied()
     }
 
     pub fn model_supports_vision(&self, model: &str) -> bool {
@@ -413,6 +446,70 @@ fn compile_concurrency_policy(
     )
 }
 
+fn compile_account_rotation(
+    provider_name: &str,
+    raw: Option<&RawAccountRotationConfig>,
+) -> Result<Option<CompiledAccountRotation>, ConfigError> {
+    mux::mux_opt_lazy(
+        raw,
+        |cfg| {
+            let trimmed: Vec<String> = cfg
+                .members
+                .iter()
+                .map(|m| m.trim().to_owned())
+                .collect();
+            let has_empty = trimmed
+                .iter()
+                .fold(false, |acc, m| logic::or(acc, m.is_empty()));
+            let unique_count = trimmed.iter().cloned().collect::<BTreeSet<_>>().len();
+            let has_dup = cmp::ne(unique_count, trimmed.len());
+            let bad_period = cmp::eq(cfg.period_ms, Some(0));
+            let bad_size = cmp::eq(cfg.active_size, Some(0));
+            let invalid = logic::or(
+                logic::or(trimmed.is_empty(), has_empty),
+                logic::or(has_dup, logic::or(bad_period, bad_size)),
+            );
+            let period_ms = cfg.period_ms.unwrap_or(DEFAULT_ROTATION_PERIOD_MS);
+            let active_size = cfg.active_size.unwrap_or(1);
+            let compiled = CompiledAccountRotation {
+                members: trimmed,
+                period_ms,
+                active_size,
+            };
+            mux::mux2_owned(
+                invalid,
+                Err(ConfigError::new(
+                    "CFG_INVALID_ACCOUNT_ROTATION",
+                    format!(
+                        "provider `{provider_name}` account_rotation requires unique non-empty members and positive period_ms/active_size"
+                    ),
+                )),
+                Ok(Some(compiled)),
+            )
+        },
+        || Ok(None),
+    )
+}
+
+fn validate_model_turn_limits(
+    provider_name: &str,
+    limits: &BTreeMap<String, u64>,
+) -> Result<(), ConfigError> {
+    let has_zero = limits
+        .values()
+        .fold(false, |acc, &limit| logic::or(acc, cmp::eq(limit, 0)));
+    mux::mux2_owned(
+        has_zero,
+        Err(ConfigError::new(
+            "CFG_INVALID_TURN_LIMIT",
+            format!(
+                "provider `{provider_name}` exclude_at_estimated_turns must be > 0"
+            ),
+        )),
+        Ok(()),
+    )
+}
+
 pub(crate) fn compile_provider(
     name: &str,
     raw: &RawProviderConfig,
@@ -479,6 +576,11 @@ pub(crate) fn compile_provider(
         })
         .unwrap_or_default();
     let concurrency = compile_concurrency_policy(name, raw.concurrency.as_ref())?;
+    let account_rotation = compile_account_rotation(
+        name,
+        raw.v3.as_ref().and_then(|v3| v3.account_rotation.as_ref()),
+    )?;
+    validate_model_turn_limits(name, &meta.model_turn_limits)?;
     Ok(CompiledProvider {
         id,
         protocol,
@@ -494,6 +596,8 @@ pub(crate) fn compile_provider(
         concurrency,
         upstream_stream_mode,
         model_failover_models,
+        account_rotation,
+        model_turn_limits: meta.model_turn_limits,
         vision_models: meta.vision_models,
         non_vision_models: meta.non_vision_models,
         provider_vision_capable: meta.provider_vision_capable,

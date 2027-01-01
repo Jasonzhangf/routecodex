@@ -5,11 +5,10 @@
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::flag_lut::{FlagRow, Tagged, ANY, IS, NOT};
 use pipeline_runtime::operators::fsm::TransitionRow;
-use pipeline_runtime::operators::{cmp, logic, lut, mux};
+use pipeline_runtime::operators::{cmp, logic, mux};
 use v4_ontology::l0::{
-    l0_decide_flag_pla, l0_fsm_transition, V4L0FlagPlaPolicy, V4L0FsmTransitionPolicy,
+    l0_decide_flag_pla, l0_lookup_and_step_fsm, V4L0FlagPlaPolicy, V4L0FsmTransitionPolicy,
 };
-use v4_ontology::sealed::SealedState;
 use v4_ontology::states::{
     ActiveKeySlotAction, ActiveKeySlotEvent, ActiveKeySlotState, ACTIVE_KEY_SLOT_TRANSITIONS,
 };
@@ -155,13 +154,7 @@ fn step_advance_slot_fsm(
     cold: &V4ConcurrencyAdmitColdPolicy,
     verdict: Tagged<AdmitDecision, ConcurrencyAdmitInput>,
 ) -> Result<Tagged<AdmitDecision, ConcurrencyAdmitInput>, String> {
-    let (_, event) = lut::lookup_unique(ADMIT_SLOT_EVENTS, |(candidate, _)| {
-        cmp::eq(*candidate, verdict.value)
-    })
-    .map_err(str::to_owned)?;
-    let s0 = SealedState::<ActiveKeySlotState>::init();
-    let (_s1, _) = l0_fsm_transition(cold, s0, *event)?;
-    Ok(verdict)
+    l0_lookup_and_step_fsm(cold, ADMIT_SLOT_EVENTS, verdict)
 }
 
 fn step_project_wait_outcome(
