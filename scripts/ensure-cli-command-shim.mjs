@@ -45,9 +45,9 @@ function installDirectNativeCommand(shimDir, binName, binaryPath) {
     return null;
   }
   if (!fs.existsSync(binaryPath)) {
-    throw new Error(`direct V3 binary missing: ${binaryPath}`);
+    throw new Error(`direct V4 binary missing: ${binaryPath}`);
   }
-  if (binName === 'rccv3') {
+  if (binName === 'rccv4') {
     return binaryPath;
   }
 
@@ -62,11 +62,12 @@ function main() {
   const shimDirs = resolveShimDirs();
   for (const shimDir of shimDirs) {
     fs.mkdirSync(shimDir, { recursive: true });
-    const binaryPath = path.join(shimDir, process.platform === 'win32' ? 'rccv3.exe' : 'rccv3');
+    const binaryPath = path.join(shimDir, process.platform === 'win32' ? 'rccv4.exe' : 'rccv4');
     removeLegacyShim(shimDir, 'routecodex-v3');
+    removeLegacyShim(shimDir, 'rccv3');
     installed.push(installDirectNativeCommand(shimDir, 'routecodex', binaryPath));
     installed.push(installDirectNativeCommand(shimDir, 'rcc', binaryPath));
-    installed.push(installDirectNativeCommand(shimDir, 'rccv3', binaryPath));
+    installed.push(installDirectNativeCommand(shimDir, 'rccv4', binaryPath));
   }
 
   for (const file of installed.filter(Boolean)) {

@@ -13,21 +13,30 @@ permissions:
 
 env:
   ROUTECODEX_CI_EPHEMERAL_RUNNER: '1'
-  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
-  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=lld
 
 jobs:
-  release:
-    runs-on: ubuntu-latest
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact_name: routecodex-v4-linux-x86_64
+            linker: clang
+            rustflags: -C link-arg=-fuse-ld=lld
+          - os: macos-14
+            artifact_name: routecodex-v4-darwin-arm64
+            linker: ""
+            rustflags: ""
+    runs-on: ${{ matrix.os }}
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/v4/target
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: ${{ matrix.linker }}
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: ${{ matrix.rustflags }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
-      - name: Refresh admission history
-        run: git fetch --prune origin main --tags
 
       - uses: actions/setup-node@v4
         with:
@@ -57,7 +66,32 @@ jobs:
       - name: Pack V4 release tarball
         run: bash scripts/v4/pack-release.sh
 
-      - name: Resolve tag + asset names
+      - name: Upload platform release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: |
+            v4/artifacts/release/routecodex-v4-*.tar.gz
+            v4/artifacts/release/routecodex-v4-*.tar.gz.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Refresh admission history
+        run: git fetch --prune origin main --tags
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-release
+          merge-multiple: true
+
+      - name: Resolve tag
         id: meta
         shell: bash
         run: |
@@ -80,24 +114,9 @@ jobs:
           else
             TAG="v${VERSION}"
           fi
-          RAW_OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
-          RAW_ARCH="$(uname -m)"
-          case "${RAW_ARCH}" in
-            arm64|aarch64) ARCH="arm64" ;;
-            x86_64|amd64) ARCH="x86_64" ;;
-            *) ARCH="${RAW_ARCH}" ;;
-          esac
-          TARBALL="v4/artifacts/release/routecodex-v4-${VERSION}-${RAW_OS}-${ARCH}.tar.gz"
-          SHA256="${TARBALL}.sha256"
-          if [[ ! -f "${TARBALL}" || ! -f "${SHA256}" ]]; then
-            echo "missing release asset(s): ${TARBALL} / ${SHA256}" >&2
-            ls -la v4/artifacts/release/ || true
-            exit 2
-          fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "tarball=${TARBALL}" >> "$GITHUB_OUTPUT"
-          echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
+          ls -la dist-release/
 
       - name: Reject existing release tag
         env:
@@ -123,9 +142,9 @@ jobs:
           target_commitish: ${{ github.sha }}
           overwrite_files: false
           files: |
-            ${{ steps.meta.outputs.tarball }}
-            ${{ steps.meta.outputs.sha256 }}
+            dist-release/routecodex-v4-*.tar.gz
+            dist-release/routecodex-v4-*.tar.gz.sha256
           body: |
             - RouteCodex V4 Rust binary (`rccv4` with `rcc` and `routecodex` symlinks)
-            - Asset: `${{ steps.meta.outputs.tarball }}`
-            - Checksum: `${{ steps.meta.outputs.sha256 }}`
+            - Platforms: `linux-x86_64`, `darwin-arm64`
+            - Verified with `.sha256` checksums

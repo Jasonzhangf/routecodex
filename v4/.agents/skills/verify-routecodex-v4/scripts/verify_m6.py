@@ -204,8 +204,8 @@ def verify_m6(ev_dir_str, mock_log_str, port_a, port_b, port_c):
     # 1. Multi-port detached start, health gen 1 -> restart gen 2, status, stop
     ha1 = json.loads((ev / "m6-health-a-g1.body").read_text(encoding="utf-8"))
     hb1 = json.loads((ev / "m6-health-b-g1.body").read_text(encoding="utf-8"))
-    assert ha1["version"] == "v4-m7" and ha1["generation"] == 1 and ha1["server_id"] == "srv_a" and ha1["port"] == port_a, ha1
-    assert hb1["version"] == "v4-m7" and hb1["generation"] == 1 and hb1["server_id"] == "srv_b" and hb1["port"] == port_b, hb1
+    assert ha1["version"] == "0.1.0" and ha1["generation"] == 1 and ha1["server_id"] == "srv_a" and ha1["port"] == port_a, ha1
+    assert hb1["version"] == "0.1.0" and hb1["generation"] == 1 and hb1["server_id"] == "srv_b" and hb1["port"] == port_b, hb1
     assert ha1["supervisor_pid"] == hb1["supervisor_pid"] and ha1["supervisor_pid"] > 0
 
     st = json.loads((ev / "m6-status.stdout").read_text(encoding="utf-8"))
@@ -307,8 +307,8 @@ def verify_m6(ev_dir_str, mock_log_str, port_a, port_b, port_c):
     hc1 = json.loads((ev / "m7-canary-health-g1.body").read_text(encoding="utf-8"))
     hc2 = json.loads((ev / "m7-canary-health-g2.body").read_text(encoding="utf-8"))
     cst = json.loads((ev / "m7-canary-status.stdout").read_text(encoding="utf-8"))
-    assert hc1["version"] == "v4-m7" and hc1["server_id"] == "srv_canary" and hc1["port"] == port_c and hc1["generation"] == 1, hc1
-    assert hc2["version"] == "v4-m7" and hc2["server_id"] == "srv_canary" and hc2["port"] == port_c and hc2["generation"] == 2, hc2
+    assert hc1["version"] == "0.1.0" and hc1["server_id"] == "srv_canary" and hc1["port"] == port_c and hc1["generation"] == 1, hc1
+    assert hc2["version"] == "0.1.0" and hc2["server_id"] == "srv_canary" and hc2["port"] == port_c and hc2["generation"] == 2, hc2
     assert hc2["supervisor_pid"] == hc1["supervisor_pid"], (hc1, hc2)
     assert len(cst.get("listeners", [])) == 1 and cst["listeners"][0]["server_id"] == "srv_canary", cst
 

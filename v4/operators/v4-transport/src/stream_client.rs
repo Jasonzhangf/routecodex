@@ -639,7 +639,15 @@ async fn execute_streaming_attempt_inner(
             let (usage_tx, usage_rx) = tokio::sync::oneshot::channel();
             tokio::spawn(async move {
                 let mut tr_box = translator;
-                while let Some(chunk_res) = stream.next().await {
+                loop {
+                    let next_item = tokio::select! {
+                        biased;
+                        _ = tx.closed() => break,
+                        item = stream.next() => item,
+                    };
+                    let Some(chunk_res) = next_item else {
+                        break;
+                    };
                     match chunk_res {
                         Ok(bytes) => {
                             pending.extend_from_slice(&bytes);
@@ -674,7 +682,7 @@ async fn execute_streaming_attempt_inner(
                         }
                     }
                 }
-                if !pending.is_empty() {
+                if !tx.is_closed() && !pending.is_empty() {
                     if let Ok(tail) = std::str::from_utf8(&pending) {
                         let _ = observe_sse_line_scan(&mut current_event, Some(&mut usage_acc), tail);
                         if let Some(tr) = tr_box.as_deref_mut() {
@@ -684,9 +692,11 @@ async fn execute_streaming_attempt_inner(
                         }
                     }
                 }
-                if let Some(tr) = tr_box.as_deref_mut() {
-                    for out in tr.finish() {
-                        let _ = tx.send(Ok(out)).await;
+                if !tx.is_closed() {
+                    if let Some(tr) = tr_box.as_deref_mut() {
+                        for out in tr.finish() {
+                            let _ = tx.send(Ok(out)).await;
+                        }
                     }
                 }
                 let _ = usage_tx.send(usage_acc.finish());
