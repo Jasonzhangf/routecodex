@@ -487,8 +487,8 @@ mod tests {
         assert!(ok_plain.contains("status=200 finish_reason=tool_calls elapsedMs=6714.0 reason=pool:default usage_in=30129 usage_out=54 usage_cache=16384/30129(54.4%) usage_total=30183 transport=sse"), "{ok_plain}");
         assert!(ok_plain.contains("[sessionID:sess-1] [response-complete]"), "{ok_plain}");
 
-        let start_time_col = display_width(start_plain.split("23:").next().expect("ts")) + 0;
-        let ok_time_col = display_width(ok_plain.split("23:").next().expect("ts")) + 0;
+        let start_time_col = display_width(start_plain.split("[#42]").next().expect("seq")) + 0;
+        let ok_time_col = display_width(ok_plain.split("[#42]").next().expect("seq")) + 0;
         assert_eq!(start_time_col, ok_time_col, "emoji display width misaligned:\n{start_plain}\n{ok_plain}");
 
         assert!(err_plain.contains("[7777:openai_chat        ][routecodex          ][main:xingchiapi[xingchi28].gpt-6.3-astra]"), "{err_plain}");

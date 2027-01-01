@@ -883,7 +883,8 @@ fn pr_canonical_verification_leaves_release_build_to_the_required_consumer() {
     ));
     assert!(step(steps, "Build and install direct V3 CLI binary").contains("npm run install:v3"));
     let release = fs::read_to_string(format!("{SOURCE}/.github/workflows/release.yml")).unwrap();
-    assert!(!step(&release, "Verify V3 canonical build domain").contains("--skip-release-build"));
+    assert!(release.contains("scripts/v4/pack-release.sh"));
+    assert!(!release.contains("--skip-release-build"));
 }
 
 #[test]

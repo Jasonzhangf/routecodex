@@ -1,3 +1,4 @@
 target/
 build-control/
 .appsdk-control/
+artifacts/release/

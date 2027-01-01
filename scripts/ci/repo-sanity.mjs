@@ -85,6 +85,7 @@ function checkRootLayout() {
     // exist so a local appsdk-bootstrapped checkout passes this gate.
     'active',
     'contracts',
+    'crates',
     'generated',
     'playground',
     'protected',
