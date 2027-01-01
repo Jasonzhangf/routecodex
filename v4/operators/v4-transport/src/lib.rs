@@ -15,7 +15,7 @@ pub use http_client::{
     UpstreamAuthScheme,
 };
 pub use sse_fold::fold_sse_to_completion_json;
-pub use stream_client::execute_streaming_attempt;
+pub use stream_client::{execute_streaming_attempt, is_deliverable_responses_item};
 pub use v4_ontology::sealed::DispatchAuth;
 pub use v4_ontology::states::{
     ProviderAttemptAction, ProviderAttemptEvent, ProviderAttemptState,
@@ -424,5 +424,141 @@ mod tests {
             &mut gem_ev,
             r#"data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"go","args":{}}}]}}]}"#,
         ));
+    }
+
+    #[test]
+    fn detect_deliverable_responses_extended_events_and_completed_items() {
+        let mut ev = None;
+        assert!(!stream_client::detect_deliverable_sse_line(
+            &mut ev,
+            r#"data: {"type":"response.output_text.done","text":""}"#,
+        ));
+        assert!(stream_client::detect_deliverable_sse_line(
+            &mut ev,
+            r#"data: {"type":"response.output_text.done","text":"done text"}"#,
+        ));
+        assert!(!stream_client::detect_deliverable_sse_line(
+            &mut ev,
+            r#"data: {"type":"response.refusal.done","refusal":""}"#,
+        ));
+        assert!(stream_client::detect_deliverable_sse_line(
+            &mut ev,
+            r#"data: {"type":"response.refusal.done","refusal":"cannot"}"#,
+        ));
+        assert!(!stream_client::detect_deliverable_sse_line(
+            &mut ev,
+            r#"data: {"type":"response.function_call_arguments.done","arguments":""}"#,
+        ));
+        assert!(stream_client::detect_deliverable_sse_line(
+            &mut ev,
+            r#"data: {"type":"response.function_call_arguments.done","arguments":"{}"}"#,
+        ));
+        assert!(!stream_client::detect_deliverable_sse_line(
+            &mut ev,
+            r#"data: {"type":"response.custom_tool_call_input.delta","delta":""}"#,
+        ));
+        assert!(stream_client::detect_deliverable_sse_line(
+            &mut ev,
+            r#"data: {"type":"response.custom_tool_call_input.delta","delta":"*** Begin Patch"}"#,
+        ));
+        assert!(!stream_client::detect_deliverable_sse_line(
+            &mut ev,
+            r#"data: {"type":"response.custom_tool_call_input.done","input":""}"#,
+        ));
+        assert!(stream_client::detect_deliverable_sse_line(
+            &mut ev,
+            r#"data: {"type":"response.custom_tool_call_input.done","input":"*** End Patch"}"#,
+        ));
+
+        for kind in ["function_call", "custom_tool_call", "mcp_call", "web_search_call", "agent_message"] {
+            let added = format!(
+                r#"data: {{"type":"response.output_item.added","item":{{"type":"{kind}"}}}}"#
+            );
+            assert!(stream_client::detect_deliverable_sse_line(&mut ev, &added), "added {kind}");
+            let done = format!(
+                r#"data: {{"type":"response.output_item.done","item":{{"type":"{kind}"}}}}"#
+            );
+            assert!(stream_client::detect_deliverable_sse_line(&mut ev, &done), "done {kind}");
+        }
+        assert!(!stream_client::detect_deliverable_sse_line(
+            &mut ev,
+            r#"data: {"type":"response.output_item.added","item":{"type":"message","content":[]}}"#,
+        ));
+        assert!(stream_client::detect_deliverable_sse_line(
+            &mut ev,
+            r#"data: {"type":"response.output_item.done","item":{"type":"message","content":[{"type":"refusal","refusal":"nope"}]}}"#,
+        ));
+
+        assert!(!stream_client::detect_deliverable_sse_line(
+            &mut ev,
+            r#"data: {"type":"response.completed","response":{"output":[{"type":"reasoning","summary":[]}]}}"#,
+        ));
+        assert!(stream_client::detect_deliverable_sse_line(
+            &mut ev,
+            r#"data: {"type":"response.completed","response":{"output":[{"type":"reasoning"},{"type":"custom_tool_call","name":"apply_patch"}]}}"#,
+        ));
+        assert!(stream_client::detect_deliverable_sse_line(
+            &mut ev,
+            r#"data: {"type":"response.incomplete","response":{"output":[{"type":"web_search_call"}]}}"#,
+        ));
+    }
+
+    #[test]
+    fn fold_sse_preserves_custom_tool_call_as_canonical_tool_calls() {
+        let streamed_sse = concat!(
+            "event: response.output_item.added\n",
+            "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"ctc_1\",\"call_id\":\"call_patch_1\",\"type\":\"custom_tool_call\",\"name\":\"apply_patch\",\"input\":\"\"}}\n\n",
+            "event: response.custom_tool_call_input.delta\n",
+            "data: {\"type\":\"response.custom_tool_call_input.delta\",\"item_id\":\"ctc_1\",\"output_index\":0,\"delta\":\"*** Begin Patch\\n\"}\n\n",
+            "event: response.custom_tool_call_input.delta\n",
+            "data: {\"type\":\"response.custom_tool_call_input.delta\",\"item_id\":\"ctc_1\",\"output_index\":0,\"delta\":\"*** End Patch\"}\n\n",
+            "event: response.custom_tool_call_input.done\n",
+            "data: {\"type\":\"response.custom_tool_call_input.done\",\"item_id\":\"ctc_1\",\"output_index\":0,\"input\":\"*** Begin Patch\\n*** End Patch\"}\n\n",
+            "event: response.output_item.done\n",
+            "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"ctc_1\",\"call_id\":\"call_patch_1\",\"type\":\"custom_tool_call\",\"name\":\"apply_patch\",\"input\":\"*** Begin Patch\\n*** End Patch\"}}\n\n",
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp-ctc-1\",\"model\":\"gpt-5\",\"output\":[{\"id\":\"ctc_1\",\"call_id\":\"call_patch_1\",\"type\":\"custom_tool_call\",\"name\":\"apply_patch\",\"input\":\"*** Begin Patch\\n*** End Patch\"}]}}\n\n"
+        );
+        let folded = fold_sse_to_completion_json(streamed_sse).expect("custom_tool_call folds");
+        assert_eq!(folded["choices"][0]["finish_reason"], "tool_calls");
+        let tc = &folded["choices"][0]["message"]["tool_calls"][0];
+        assert_eq!(tc["id"], "call_patch_1");
+        assert_eq!(tc["type"], "function");
+        assert_eq!(tc["function"]["name"], "apply_patch");
+        let parsed_args: serde_json::Value =
+            serde_json::from_str(tc["function"]["arguments"].as_str().expect("args json"))
+                .expect("args parses as json");
+        assert_eq!(parsed_args["input"], "*** Begin Patch\n*** End Patch");
+
+        let delta_only_sse = concat!(
+            "event: response.output_item.added\n",
+            "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"ctc_2\",\"call_id\":\"call_patch_2\",\"type\":\"custom_tool_call\",\"name\":\"apply_patch\"}}\n\n",
+            "event: response.custom_tool_call_input.delta\n",
+            "data: {\"type\":\"response.custom_tool_call_input.delta\",\"item_id\":\"ctc_2\",\"delta\":\"line1\\n\"}\n\n",
+            "event: response.custom_tool_call_input.delta\n",
+            "data: {\"type\":\"response.custom_tool_call_input.delta\",\"item_id\":\"ctc_2\",\"delta\":\"line2\"}\n\n"
+        );
+        let delta_folded = fold_sse_to_completion_json(delta_only_sse).expect("delta-only folds");
+        let delta_args: serde_json::Value = serde_json::from_str(
+            delta_folded["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]
+                .as_str()
+                .expect("args json"),
+        )
+        .expect("args parses as json");
+        assert_eq!(delta_args["input"], "line1\nline2");
+
+        let completed_only_sse = concat!(
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp-ctc-3\",\"output\":[{\"id\":\"ctc_3\",\"call_id\":\"call_patch_3\",\"type\":\"custom_tool_call\",\"name\":\"apply_patch\",\"input\":\"direct-patch\"}]}}\n\n"
+        );
+        let completed_folded =
+            fold_sse_to_completion_json(completed_only_sse).expect("completed-only folds");
+        let ctc = &completed_folded["choices"][0]["message"]["tool_calls"][0];
+        assert_eq!(ctc["id"], "call_patch_3");
+        assert_eq!(ctc["function"]["name"], "apply_patch");
+        let completed_args: serde_json::Value =
+            serde_json::from_str(ctc["function"]["arguments"].as_str().expect("args json"))
+                .expect("args parses as json");
+        assert_eq!(completed_args["input"], "direct-patch");
     }
 }

@@ -118,7 +118,7 @@ mod tests {
 
     #[test]
     fn transport_error_and_recoverable_4xx_recover_with_cooldown() {
-        for status in [None, Some(401), Some(403), Some(404), Some(408), Some(429)] {
+        for status in [None, Some(400), Some(401), Some(403), Some(404), Some(408), Some(422), Some(429)] {
             let kind = if status.is_none() {
                 ErrorSourceKind::TransportError
             } else {
@@ -144,6 +144,31 @@ mod tests {
                 ),
                 "expected recovery for status={status:?}, got {outcome:?}"
             );
+        }
+    }
+
+    #[test]
+    fn http_400_and_422_exhausted_abort_sealed_502() {
+        for status in [400, 422] {
+            let facts = ErrorSourceFacts {
+                kind: ErrorSourceKind::UpstreamHttp,
+                status: Some(status),
+                has_remaining_candidate: false,
+                provider_id: Some(pid("p-last")),
+            };
+            let outcome = v4_error_adjudicate_circuit()
+                .run(&DEFAULT_ERROR_ADJUDICATE_POLICY, facts)
+                .expect("circuit succeeds");
+            match outcome {
+                ErrorSettlementOutcome::TerminalAbort(term) => {
+                    assert_eq!(term.status(), 502);
+                    assert_eq!(term.code(), "ERR_UPSTREAM_EXHAUSTED");
+                    assert!(!term.message().contains(&status.to_string()));
+                }
+                ErrorSettlementOutcome::RecoverNextProvider { .. } => {
+                    panic!("expected TerminalAbort for exhausted status={status}")
+                }
+            }
         }
     }
 

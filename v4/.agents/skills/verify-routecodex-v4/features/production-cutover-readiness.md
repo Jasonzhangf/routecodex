@@ -1,6 +1,6 @@
 # Production cutover readiness
 
-用户可以通过 `rccv4 start|restart|stop|status|watch` 在多端口隔离配置下托管运行 `v4-m6`，查询 `GET /v1/models` 暴露模型列表，使用协议对应鉴权头转发 `OpenAiImages` 图片生成与增量 SSE 流，并依赖 `turn_route_split = true` 优先路由到 `main` 池及结构化 1 行 JSON 访问日志观测请求元数据（无密钥与正文）。
+用户可以通过 `rccv4 start|restart|stop|status|watch` 在多端口或 `--port <PORT>` 单端口隔离配置下托管运行 `v4-m7`（支持显式选中 `enabled = false` 的 server 条目并经 `ROUTECODEX_V4_ONLY_PORT` 跨热重启传播），查询 `GET /v1/models` 暴露模型列表，使用协议对应鉴权头转发 `OpenAiImages` 图片生成与增量 SSE 流，自动剥离跨提供商 `encrypted_content` 密文与归一化嵌套函数工具，按 `(provider, key_alias)` 与 `(provider, model)` 独立冷却并执行 401 兄弟 Key 立即切换，依赖 `turn_route_split = true` 优先路由到 `main` 池及结构化 1 行 JSON 访问日志观测请求元数据（无密钥与正文）。
 
 ## Sub-features
 
@@ -10,6 +10,9 @@
 - `protocol-auth-headers` sends `x-api-key` + `anthropic-version` to Anthropic upstreams and `x-goog-api-key` to Gemini upstreams.
 - `images-generations-forwarding` forwards `POST /v1/images/generations` to the configured `OpenAiImages` pool and returns upstream JSON/status.
 - `turn-route-split-and-access-log` routes standard text turns to `main` over `default` when `turn_route_split = true` and emits single-line JSON access logs without API keys or payloads.
+- `single-port-canary-filter` allows `rccv4 start --port <PORT>` (and `server start|serve --port <PORT>`) to bind ONLY the matching server entry even when `enabled = false`, propagating `ROUTECODEX_V4_ONLY_PORT` across `SIGUSR1` restarts.
+- `responses-compat-sanitize` flattens nested Chat-style function tools on Responses outbound requests, strips foreign `encrypted_content` from `reasoning` items (and `agent_message` parts when `compat_profile == "responses:xingchiapi-agent-message"`), and rotates on `COMPAT_INCOMPATIBLE_CIPHER_ONLY`.
+- `key-and-model-cooldown-failover` cools down failing `(provider, key_alias)` entries on 401/403 (300s) and 429 (60s) with immediate sibling-key retry without provider-wide cooldown, and persists 404 model-unavailable cooldown (300s) resolving the next non-unavailable failover model.
 
 ## How to get to it (user POV)
 

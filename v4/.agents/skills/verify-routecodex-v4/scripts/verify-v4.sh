@@ -38,7 +38,7 @@ stop_pid() {
 
 cleanup_procs() {
   local sdir state_file child_pid sup_pid
-  for sdir in "${STATE_DIR}" "${SCRATCH_DIR}/m6-state"; do
+  for sdir in "${STATE_DIR}" "${SCRATCH_DIR}/m6-state" "${SCRATCH_DIR}/m7-state"; do
     state_file="${sdir}/supervisor-state.json"
     if [[ -f "${state_file}" ]]; then
       sup_pid="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("supervisor_pid",""))' "${state_file}" 2>/dev/null || true)"
@@ -223,7 +223,7 @@ ev = pathlib.Path(sys.argv[1])
 reqs = [json.loads(line) for line in pathlib.Path(sys.argv[2]).read_text().splitlines() if line.strip()]
 
 h1 = json.loads((ev / "health.body").read_text())
-assert h1["status"] == "ok" and h1["version"] == "v4-m6" and h1["generation"] == 1 and h1["supervisor_pid"] > 0, h1
+assert h1["status"] == "ok" and h1["version"] == "v4-m7" and h1["generation"] == 1 and h1["supervisor_pid"] > 0, h1
 assert h1.get("server_id") == "main" and h1.get("port", 0) > 0, h1
 sup_pid = h1["supervisor_pid"]
 st1 = json.loads((ev / "status-gen1.stdout").read_text())
@@ -231,7 +231,7 @@ assert st1["alive"] is True and st1["generation"] == 1 and st1["supervisor_pid"]
 rs2 = json.loads((ev / "restart-gen2.stdout").read_text())
 assert rs2["generation"] == 2 and rs2["supervisor_pid"] == sup_pid, rs2
 h2 = json.loads((ev / "health-gen2.body").read_text())
-assert h2["status"] == "ok" and h2["version"] == "v4-m6" and h2["generation"] == 2 and h2["supervisor_pid"] == sup_pid, h2
+assert h2["status"] == "ok" and h2["version"] == "v4-m7" and h2["generation"] == 2 and h2["supervisor_pid"] == sup_pid, h2
 assert (ev / "post-restart-chat.meta").read_text().startswith("200") and "CHAT_JSON_OK" in (ev / "post-restart-chat.body").read_text()
 stopped = json.loads((ev / "stop.stdout").read_text())
 assert stopped.get("status") == "stopped", stopped
@@ -314,6 +314,8 @@ summary = {
         "multi-port-detached-lifecycle", "models-list-endpoint",
         "incremental-sse-and-empty-failover", "protocol-auth-headers",
         "images-generations-forwarding", "turn-route-split-and-access-log",
+        "single-port-canary-filter", "responses-compat-sanitize",
+        "key-and-model-cooldown-failover",
     ],
     "supervisor_pid": sup_pid, "mock_request_count": len(reqs), "abort_meta": abort_meta,
 }
@@ -415,16 +417,22 @@ drive_http_suite() {
     stop_supervised "stop-m5-sse-${sse_tag}"
   done
 
-  local m6_dir="${SCRATCH_DIR}/m6" port_a port_b base_a base_b m6_state
+  local m6_dir="${SCRATCH_DIR}/m6" port_a port_b port_c base_a base_b base_c m6_state m7_state
   port_a="${server_port}"
   port_b="$(pick_free_port)"
   while [[ "${port_b}" == "${mock_port}" || "${port_b}" == "${port_a}" || "${port_b}" == "4444" || "${port_b}" == "7777" || "${port_b}" == "10000" ]]; do
     port_b="$(pick_free_port)"
   done
+  port_c="$(pick_free_port)"
+  while [[ "${port_c}" == "${mock_port}" || "${port_c}" == "${port_a}" || "${port_c}" == "${port_b}" || "${port_c}" == "4444" || "${port_c}" == "7777" || "${port_c}" == "10000" ]]; do
+    port_c="$(pick_free_port)"
+  done
   base_a="http://127.0.0.1:${port_a}"
   base_b="http://127.0.0.1:${port_b}"
+  base_c="http://127.0.0.1:${port_c}"
   m6_state="${SCRATCH_DIR}/m6-state"
-  python3 "${SCRIPT_DIR}/verify_m6.py" write "${m6_dir}" "${port_a}" "${port_b}" "${mock_port}"
+  m7_state="${SCRATCH_DIR}/m7-state"
+  python3 "${SCRIPT_DIR}/verify_m6.py" write "${m6_dir}" "${port_a}" "${port_b}" "${port_c}" "${mock_port}"
 
   rm -rf "${m6_state}"; mkdir -p "${m6_state}"
   run_expect "m6-start" zero "${BIN_PATH}" start -c "${m6_dir}/m6-multi.toml" --state-dir "${m6_state}"
@@ -455,10 +463,27 @@ drive_http_suite() {
     stop_supervised "stop-m6-${m6_tag}"
   done
 
+  rm -rf "${m7_state}"; mkdir -p "${m7_state}"
+  run_expect "m7-canary-start" zero "${BIN_PATH}" start -c "${m6_dir}/m6-multi.toml" --port "${port_c}" --state-dir "${m7_state}"
+  curl -sf --max-time 3 "${base_c}/health" > "${EVIDENCE_DIR}/m7-canary-health-g1.body"
+  run_expect "m7-canary-status" zero "${BIN_PATH}" status --state-dir "${m7_state}"
+  run_expect "m7-canary-restart" zero "${BIN_PATH}" restart --state-dir "${m7_state}"
+  curl -sf --max-time 3 "${base_c}/health" > "${EVIDENCE_DIR}/m7-canary-health-g2.body"
+  run_expect "m7-canary-stop" zero "${BIN_PATH}" stop --state-dir "${m7_state}"
+
+  start_server "${m6_dir}/m7-strip.toml" "${port_a}" "server-m7-strip"
+  post_json "${base_a}/v1/responses" '{"model":"m-strip","input":[{"type":"reasoning","id":"r1","encrypted_content":"FOREIGN_CIPHER_XYZ","summary":[]},{"type":"agent_message","content":[{"type":"encrypted_content","data":"BAD"},{"type":"output_text","text":"SCENARIO_M7_STRIP"}]}],"tools":[{"type":"function","function":{"name":"nested_fn","description":"desc","parameters":{"type":"object"}}}]}' "${EVIDENCE_DIR}/m7-strip.body" "${EVIDENCE_DIR}/m7-strip.meta"
+  stop_supervised "stop-m7-strip"
+
+  start_server "${m6_dir}/m7-keys.toml" "${port_a}" "server-m7-keys"
+  post_json "${base_a}/v1/chat/completions" '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_M7_KEY401"}]}' "${EVIDENCE_DIR}/m7-key401-1.body" "${EVIDENCE_DIR}/m7-key401-1.meta"
+  post_json "${base_a}/v1/chat/completions" '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_M7_KEY401"}]}' "${EVIDENCE_DIR}/m7-key401-2.body" "${EVIDENCE_DIR}/m7-key401-2.meta"
+  stop_supervised "stop-m7-keys"
+
   cleanup_procs
   python3 "${SCRIPT_DIR}/verify_m4.py" verify "${EVIDENCE_DIR}" "${mock_log}"
   python3 "${SCRIPT_DIR}/verify_m5.py" verify "${EVIDENCE_DIR}" "${mock_log}"
-  python3 "${SCRIPT_DIR}/verify_m6.py" verify "${EVIDENCE_DIR}" "${mock_log}" "${port_a}" "${port_b}"
+  python3 "${SCRIPT_DIR}/verify_m6.py" verify "${EVIDENCE_DIR}" "${mock_log}" "${port_a}" "${port_b}" "${port_c}"
   verify_evidence "${mock_log}"
 }
 

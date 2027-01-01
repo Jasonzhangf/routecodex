@@ -18,12 +18,41 @@ pub const DEFAULT_COOLDOWN_MS: u64 = 30_000;
 
 type HealthEntry = (ProviderHealthState, Option<Instant>);
 type AffinityPin = (ProviderId, String, String);
+type ScopedCooldownKey = (String, String);
+
+fn mark_scoped_cooldown(
+    map: &Mutex<HashMap<ScopedCooldownKey, Instant>>,
+    provider_id: &ProviderId,
+    scope: &str,
+    duration_ms: u64,
+) {
+    let key = (provider_id.as_str().to_owned(), scope.to_owned());
+    let mut guard = map.lock().unwrap_or_else(|poison| poison.into_inner());
+    if duration_ms == 0 {
+        guard.remove(&key);
+    } else if let Some(until) = Instant::now().checked_add(Duration::from_millis(duration_ms)) {
+        guard.insert(key, until);
+    }
+}
+
+fn is_scoped_cooldown_active(
+    map: &Mutex<HashMap<ScopedCooldownKey, Instant>>,
+    provider_id: &ProviderId,
+    scope: &str,
+) -> bool {
+    let now = Instant::now();
+    let mut guard = map.lock().unwrap_or_else(|poison| poison.into_inner());
+    guard.retain(|_, until| now < *until);
+    guard.contains_key(&(provider_id.as_str().to_owned(), scope.to_owned()))
+}
 
 /// Single-writer runtime store tracking cyclic health state, cooldown expiry,
-/// session affinity pins, and monotonic round-robin cursors.
+/// per-key/per-model cooldowns, session affinity pins, and monotonic round-robin cursors.
 pub struct HealthStore {
     cooldown: Duration,
     states: Mutex<HashMap<String, HealthEntry>>,
+    key_cooldowns: Mutex<HashMap<ScopedCooldownKey, Instant>>,
+    model_unavailable: Mutex<HashMap<ScopedCooldownKey, Instant>>,
     pins: Mutex<HashMap<String, AffinityPin>>,
     rotation_counters: Mutex<HashMap<String, Arc<AtomicUsize>>>,
 }
@@ -37,9 +66,27 @@ impl HealthStore {
         Self {
             cooldown: Duration::from_millis(cooldown_ms),
             states: Mutex::new(HashMap::new()),
+            key_cooldowns: Mutex::new(HashMap::new()),
+            model_unavailable: Mutex::new(HashMap::new()),
             pins: Mutex::new(HashMap::new()),
             rotation_counters: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn mark_key_cooldown(&self, provider_id: &ProviderId, key_alias: &str, duration_ms: u64) {
+        mark_scoped_cooldown(&self.key_cooldowns, provider_id, key_alias, duration_ms);
+    }
+
+    pub fn is_key_cooling_down(&self, provider_id: &ProviderId, key_alias: &str) -> bool {
+        is_scoped_cooldown_active(&self.key_cooldowns, provider_id, key_alias)
+    }
+
+    pub fn mark_model_unavailable(&self, provider_id: &ProviderId, model: &str, duration_ms: u64) {
+        mark_scoped_cooldown(&self.model_unavailable, provider_id, model, duration_ms);
+    }
+
+    pub fn is_model_unavailable(&self, provider_id: &ProviderId, model: &str) -> bool {
+        is_scoped_cooldown_active(&self.model_unavailable, provider_id, model)
     }
 
     pub fn state(&self, provider_id: &ProviderId) -> ProviderHealthState {

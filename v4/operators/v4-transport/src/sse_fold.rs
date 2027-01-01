@@ -17,6 +17,7 @@ struct FoldState {
     finish_reason: Option<String>,
     usage: Option<Value>,
     tool_calls: BTreeMap<usize, Map<String, Value>>,
+    custom_tool_inputs: BTreeMap<usize, String>,
     block_to_tool_idx: BTreeMap<usize, usize>,
     item_id_to_tool_idx: BTreeMap<String, usize>,
 }
@@ -79,7 +80,39 @@ impl FoldState {
         }
     }
 
-    fn into_completion(self, default_id: &str) -> Value {
+    fn append_custom_tool_input(&mut self, idx: usize, piece: &str) {
+        self.ensure_tool(idx);
+        self.custom_tool_inputs
+            .entry(idx)
+            .or_default()
+            .push_str(piece);
+    }
+
+    fn set_custom_tool_input(&mut self, idx: usize, input: &str, overwrite: bool) {
+        self.ensure_tool(idx);
+        let slot = self.custom_tool_inputs.entry(idx).or_default();
+        if overwrite || slot.is_empty() {
+            slot.clear();
+            slot.push_str(input);
+        }
+    }
+
+    fn into_completion(mut self, default_id: &str) -> Value {
+        for (idx, input) in self.custom_tool_inputs {
+            let entry = self.tool_calls.entry(idx).or_insert_with(Map::new);
+            entry
+                .entry("type".to_owned())
+                .or_insert_with(|| json!("function"));
+            let func_entry = entry
+                .entry("function".to_owned())
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let Some(func_obj) = func_entry.as_object_mut() {
+                func_obj.insert(
+                    "arguments".to_owned(),
+                    json!(json!({ "input": input }).to_string()),
+                );
+            }
+        }
         let mut message = Map::new();
         message.insert("role".to_owned(), json!(self.role));
         let content_val = if !self.content.is_empty() {
@@ -205,22 +238,41 @@ fn fold_chat_chunk(state: &mut FoldState, chunk: &Value) {
     }
 }
 
+fn register_responses_tool_item(state: &mut FoldState, item: &Value) -> usize {
+    let item_key = item.get("id").and_then(Value::as_str).map(str::to_owned);
+    let idx = item_key
+        .as_ref()
+        .and_then(|k| state.item_id_to_tool_idx.get(k).copied())
+        .unwrap_or(state.tool_calls.len());
+    if let Some(k) = item_key {
+        state.item_id_to_tool_idx.insert(k, idx);
+    }
+    let call_id = item
+        .get("call_id")
+        .or_else(|| item.get("id"))
+        .and_then(Value::as_str);
+    state.set_tool_meta(idx, call_id, item.get("name").and_then(Value::as_str));
+    idx
+}
+
+fn resolve_responses_tool_idx(state: &FoldState, chunk: &Value) -> usize {
+    chunk
+        .get("item_id")
+        .and_then(Value::as_str)
+        .and_then(|k| state.item_id_to_tool_idx.get(k).copied())
+        .or_else(|| {
+            chunk
+                .get("output_index")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+        })
+        .unwrap_or_else(|| state.tool_calls.len().saturating_sub(1))
+}
+
 fn upsert_responses_item(state: &mut FoldState, item: &Value, overwrite_args: bool) {
     let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
     if kind == "function_call" {
-        let item_key = item.get("id").and_then(Value::as_str).map(str::to_owned);
-        let idx = item_key
-            .as_ref()
-            .and_then(|k| state.item_id_to_tool_idx.get(k).copied())
-            .unwrap_or(state.tool_calls.len());
-        if let Some(k) = item_key {
-            state.item_id_to_tool_idx.insert(k, idx);
-        }
-        let call_id = item
-            .get("call_id")
-            .or_else(|| item.get("id"))
-            .and_then(Value::as_str);
-        state.set_tool_meta(idx, call_id, item.get("name").and_then(Value::as_str));
+        let idx = register_responses_tool_item(state, item);
         if let Some(args) = item.get("arguments").and_then(Value::as_str).filter(|s| !s.is_empty()) {
             let entry = state.ensure_tool(idx);
             let func_entry = entry
@@ -232,6 +284,11 @@ fn upsert_responses_item(state: &mut FoldState, item: &Value, overwrite_args: bo
                     func_obj.insert("arguments".to_owned(), json!(args));
                 }
             }
+        }
+    } else if kind == "custom_tool_call" {
+        let idx = register_responses_tool_item(state, item);
+        if let Some(input) = item.get("input").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            state.set_custom_tool_input(idx, input, overwrite_args);
         }
     } else if overwrite_args && kind == "message" && state.content.is_empty() {
         if let Some(parts) = item.get("content").and_then(Value::as_array) {
@@ -281,22 +338,24 @@ fn fold_responses_event(state: &mut FoldState, event_name: Option<&str>, chunk: 
             }
         }
         "response.function_call_arguments.delta" => {
-            let idx = chunk
-                .get("item_id")
-                .and_then(Value::as_str)
-                .and_then(|k| state.item_id_to_tool_idx.get(k).copied())
-                .or_else(|| {
-                    chunk
-                        .get("output_index")
-                        .and_then(Value::as_u64)
-                        .map(|n| n as usize)
-                })
-                .unwrap_or_else(|| state.tool_calls.len().saturating_sub(1));
+            let idx = resolve_responses_tool_idx(state, chunk);
             if let Some(delta) = chunk.get("delta").and_then(Value::as_str) {
                 state.append_tool_args(idx, delta);
             }
         }
-        "response.completed" => {
+        "response.custom_tool_call_input.delta" => {
+            let idx = resolve_responses_tool_idx(state, chunk);
+            if let Some(delta) = chunk.get("delta").and_then(Value::as_str) {
+                state.append_custom_tool_input(idx, delta);
+            }
+        }
+        "response.custom_tool_call_input.done" => {
+            let idx = resolve_responses_tool_idx(state, chunk);
+            if let Some(input) = chunk.get("input").and_then(Value::as_str) {
+                state.set_custom_tool_input(idx, input, true);
+            }
+        }
+        "response.completed" | "response.incomplete" => {
             if let Some(output) = chunk
                 .get("response")
                 .and_then(|r| r.get("output"))
@@ -306,7 +365,10 @@ fn fold_responses_event(state: &mut FoldState, event_name: Option<&str>, chunk: 
                     upsert_responses_item(state, item, true);
                 }
             }
-            if state.finish_reason.is_none() && !state.tool_calls.is_empty() {
+            if ev == "response.completed"
+                && state.finish_reason.is_none()
+                && !state.tool_calls.is_empty()
+            {
                 state.finish_reason = Some("tool_calls".to_owned());
             }
         }

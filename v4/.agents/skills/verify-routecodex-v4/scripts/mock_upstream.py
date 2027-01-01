@@ -219,6 +219,12 @@ class Handler(BaseHTTPRequestHandler):
             return send_bytes(self, 200, messages_resp(model, "ANTHROPIC_AUTH_OK"))
         if "SCENARIO_GEMINI_AUTH" in prompt:
             return send_bytes(self, 200, gemini_resp("GEMINI_AUTH_OK"))
+        if "SCENARIO_M7_STRIP" in prompt:
+            return send_bytes(self, 200, responses_resp(model, "M7_STRIP_OK"))
+        if "SCENARIO_M7_KEY401" in prompt:
+            if self.headers.get("Authorization", "") == "Bearer sk-m7-bad":
+                return send_bytes(self, 401, b'{"error":{"message":"BAD_KEY_401"}}')
+            return send_bytes(self, 200, chat_resp(model, "KEY401_SIBLING_OK"))
 
         if "SCENARIO_500" in prompt and provider == "p1":
             return send_bytes(self, 500, b'{"error":{"message":"P1_BOOM_500"}}')

@@ -5,7 +5,7 @@ import pathlib
 import sys
 
 
-def write_m6_config(out_dir_str, port_a, port_b, mock_port):
+def write_m6_config(out_dir_str, port_a, port_b, port_c, mock_port):
     root = pathlib.Path(out_dir_str)
     root.mkdir(parents=True, exist_ok=True)
     cfg = f"""version = 2
@@ -106,8 +106,64 @@ turn_route_split = true
 tiers = [[{{ provider = "p_default", model = "m1" }}]]
 [servers.srv_b.routes.main]
 tiers = [[{{ provider = "p_main", model = "m1" }}]]
+
+[servers.srv_canary]
+enabled = false
+bind = "127.0.0.1"
+port = {port_c}
+endpoints = ["openai-chat", "openai-responses"]
+expose_models = ["canary-only"]
+turn_route_split = false
+[servers.srv_canary.routes.default]
+tiers = [[{{ provider = "p1", model = "m1" }}]]
 """
     (root / "m6-multi.toml").write_text(cfg, encoding="utf-8")
+
+    (root / "m7-strip.toml").write_text(
+        f"""version = 2
+[providers.p_strip]
+protocol = "openai-responses"
+base_url = "http://127.0.0.1:{mock_port}/p_strip/v1"
+models = ["m-strip"]
+compat_profile = "responses:xingchiapi-agent-message"
+[providers.p_strip.auth]
+type = "api_key"
+api_key = "sk-m7-strip"
+[servers.single]
+enabled = true
+bind = "127.0.0.1"
+port = {port_a}
+endpoints = ["openai-responses"]
+[servers.single.routes.default]
+tiers = [[{{ provider = "p_strip", model = "m-strip" }}]]
+""",
+        encoding="utf-8",
+    )
+
+    (root / "m7-keys.toml").write_text(
+        f"""version = 2
+[providers.p_keys]
+protocol = "openai-chat"
+base_url = "http://127.0.0.1:{mock_port}/p_keys/v1"
+models = ["m1"]
+[providers.p_keys.auth]
+type = "api_key"
+[[providers.p_keys.auth.entries]]
+alias = "k1"
+api_key = "sk-m7-bad"
+[[providers.p_keys.auth.entries]]
+alias = "k2"
+api_key = "sk-m7-good"
+[servers.single]
+enabled = true
+bind = "127.0.0.1"
+port = {port_a}
+endpoints = ["openai-chat"]
+[servers.single.routes.default]
+tiers = [[{{ provider = "p_keys", model = "m1" }}]]
+""",
+        encoding="utf-8",
+    )
 
     # Single-purpose configs for Direct Responses stream, Anthropic auth, and Gemini auth
     for tag, proto, suffix, model, key in (
@@ -137,7 +193,7 @@ tiers = [[{{ provider = "p", model = "{model}" }}]]
         )
 
 
-def verify_m6(ev_dir_str, mock_log_str, port_a, port_b):
+def verify_m6(ev_dir_str, mock_log_str, port_a, port_b, port_c):
     ev = pathlib.Path(ev_dir_str)
     reqs = [
         json.loads(line)
@@ -148,8 +204,8 @@ def verify_m6(ev_dir_str, mock_log_str, port_a, port_b):
     # 1. Multi-port detached start, health gen 1 -> restart gen 2, status, stop
     ha1 = json.loads((ev / "m6-health-a-g1.body").read_text(encoding="utf-8"))
     hb1 = json.loads((ev / "m6-health-b-g1.body").read_text(encoding="utf-8"))
-    assert ha1["version"] == "v4-m6" and ha1["generation"] == 1 and ha1["server_id"] == "srv_a" and ha1["port"] == port_a, ha1
-    assert hb1["version"] == "v4-m6" and hb1["generation"] == 1 and hb1["server_id"] == "srv_b" and hb1["port"] == port_b, hb1
+    assert ha1["version"] == "v4-m7" and ha1["generation"] == 1 and ha1["server_id"] == "srv_a" and ha1["port"] == port_a, ha1
+    assert hb1["version"] == "v4-m7" and hb1["generation"] == 1 and hb1["server_id"] == "srv_b" and hb1["port"] == port_b, hb1
     assert ha1["supervisor_pid"] == hb1["supervisor_pid"] and ha1["supervisor_pid"] > 0
 
     st = json.loads((ev / "m6-status.stdout").read_text(encoding="utf-8"))
@@ -226,13 +282,42 @@ def verify_m6(ev_dir_str, mock_log_str, port_a, port_b):
     for secret in ("sk-m6-p1", "sk-m6-p2", "sk-m6-ant-secret", "sk-m6-gem-secret", "sk-m6-img-secret"):
         assert secret not in watch_out, f"secret leaked into server.log: {secret}"
 
+    # 9. M7: --port single-port filter on disabled srv_canary persists across restart
+    hc1 = json.loads((ev / "m7-canary-health-g1.body").read_text(encoding="utf-8"))
+    hc2 = json.loads((ev / "m7-canary-health-g2.body").read_text(encoding="utf-8"))
+    cst = json.loads((ev / "m7-canary-status.stdout").read_text(encoding="utf-8"))
+    assert hc1["version"] == "v4-m7" and hc1["server_id"] == "srv_canary" and hc1["port"] == port_c and hc1["generation"] == 1, hc1
+    assert hc2["version"] == "v4-m7" and hc2["server_id"] == "srv_canary" and hc2["port"] == port_c and hc2["generation"] == 2, hc2
+    assert hc2["supervisor_pid"] == hc1["supervisor_pid"], (hc1, hc2)
+    assert len(cst.get("listeners", [])) == 1 and cst["listeners"][0]["server_id"] == "srv_canary", cst
+
+    # 10. M7: Responses encrypted_content stripping + nested function tools normalization
+    assert (ev / "m7-strip.meta").read_text(encoding="utf-8").startswith("200")
+    strip_reqs = [r for r in reqs if r["provider"] == "p_strip"]
+    assert strip_reqs, "missing p_strip request"
+    sbody = strip_reqs[-1]["body"]
+    r_items = [it for it in sbody.get("input", []) if it.get("type") == "reasoning"]
+    assert r_items and "encrypted_content" not in r_items[0], sbody
+    am_items = [it for it in sbody.get("input", []) if it.get("type") == "agent_message"]
+    assert am_items and all(p.get("type") != "encrypted_content" for p in am_items[0].get("content", [])), sbody
+    tools = sbody.get("tools", [])
+    assert tools and tools[0].get("name") == "nested_fn" and "function" not in tools[0], sbody
+
+    # 11. M7: key-level 401 sibling failover + cooldown skips bad key on next turn
+    assert (ev / "m7-key401-1.meta").read_text(encoding="utf-8").startswith("200")
+    assert "KEY401_SIBLING_OK" in (ev / "m7-key401-1.body").read_text(encoding="utf-8")
+    assert (ev / "m7-key401-2.meta").read_text(encoding="utf-8").startswith("200")
+    assert "KEY401_SIBLING_OK" in (ev / "m7-key401-2.body").read_text(encoding="utf-8")
+    k_reqs = [r for r in reqs if "SCENARIO_M7_KEY401" in r["prompt"]]
+    assert [r["auth"] for r in k_reqs] == ["Bearer sk-m7-bad", "Bearer sk-m7-good", "Bearer sk-m7-good"], k_reqs
+
 
 def main():
     cmd = sys.argv[1]
     if cmd == "write":
-        write_m6_config(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5]))
+        write_m6_config(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5]), int(sys.argv[6]))
     elif cmd == "verify":
-        verify_m6(sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5]))
+        verify_m6(sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5]), int(sys.argv[6]))
     else:
         raise SystemExit(f"unknown command: {cmd}")
 
