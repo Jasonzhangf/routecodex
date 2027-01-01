@@ -7,6 +7,7 @@
 //! circuit that mints linear `DispatchAuth` capability tokens.
 
 pub mod classify_circuit;
+pub mod concurrency_circuit;
 pub mod health_store;
 pub mod select_circuit;
 
@@ -14,6 +15,11 @@ pub use classify_circuit::{
     v4_router_classify_route_circuit, RouteClassifyInput, RouteClassifyOutput, RoutePoolClass,
     V4RouteClassifyColdPolicy, DEFAULT_ROUTE_CLASSIFY_POLICY, POOL_FALLBACK_CHAINS,
     ROUTE_POOL_CLASSIFY_PLA,
+};
+pub use concurrency_circuit::{
+    v4_router_concurrency_admit_circuit, AdmitDecision, ConcurrencyAdmitInput,
+    ConcurrencyAdmitOutcome, V4ConcurrencyAdmitColdPolicy, CONCURRENCY_ADMIT_PLA,
+    DEFAULT_CONCURRENCY_ADMIT_POLICY,
 };
 pub use health_store::{HealthStore, DEFAULT_COOLDOWN_MS};
 pub use select_circuit::{
@@ -370,5 +376,100 @@ mod tests {
         );
         assert!(prio.requires_vision);
         assert_eq!(prio.primary_pool, "image");
+    }
+
+    #[test]
+    fn concurrency_admit_circuit_covers_all_five_pla_paths_and_ladder() {
+        let circuit = v4_router_concurrency_admit_circuit();
+        let run = |inp: ConcurrencyAdmitInput| {
+            circuit
+                .run(&DEFAULT_CONCURRENCY_ADMIT_POLICY, inp)
+                .expect("concurrency circuit succeeds")
+        };
+
+        assert_eq!(
+            run(ConcurrencyAdmitInput {
+                max_in_flight: None,
+                active_in_flight: 99,
+                wait_until_slot: false,
+                elapsed_wait_ms: 0,
+                acquire_timeout_ms: 60_000,
+                wait_attempt: 0,
+                backoff_ladder_ms: vec![],
+            }),
+            ConcurrencyAdmitOutcome::AcquireImmediate
+        );
+        assert_eq!(
+            run(ConcurrencyAdmitInput {
+                max_in_flight: Some(4),
+                active_in_flight: 3,
+                wait_until_slot: true,
+                elapsed_wait_ms: 0,
+                acquire_timeout_ms: 60_000,
+                wait_attempt: 0,
+                backoff_ladder_ms: vec![15_000, 35_000],
+            }),
+            ConcurrencyAdmitOutcome::AcquireImmediate
+        );
+        assert_eq!(
+            run(ConcurrencyAdmitInput {
+                max_in_flight: Some(4),
+                active_in_flight: 4,
+                wait_until_slot: true,
+                elapsed_wait_ms: 0,
+                acquire_timeout_ms: 60_000,
+                wait_attempt: 0,
+                backoff_ladder_ms: vec![15_000, 35_000],
+            }),
+            ConcurrencyAdmitOutcome::WaitBackoff { wait_ms: 15_000 }
+        );
+        assert_eq!(
+            run(ConcurrencyAdmitInput {
+                max_in_flight: Some(4),
+                active_in_flight: 4,
+                wait_until_slot: true,
+                elapsed_wait_ms: 50_000,
+                acquire_timeout_ms: 60_000,
+                wait_attempt: 5,
+                backoff_ladder_ms: vec![15_000, 35_000],
+            }),
+            ConcurrencyAdmitOutcome::WaitBackoff { wait_ms: 10_000 }
+        );
+        assert_eq!(
+            run(ConcurrencyAdmitInput {
+                max_in_flight: Some(4),
+                active_in_flight: 4,
+                wait_until_slot: true,
+                elapsed_wait_ms: 60_000,
+                acquire_timeout_ms: 60_000,
+                wait_attempt: 2,
+                backoff_ladder_ms: vec![15_000],
+            }),
+            ConcurrencyAdmitOutcome::RejectBusyFailover
+        );
+        assert_eq!(
+            run(ConcurrencyAdmitInput {
+                max_in_flight: Some(4),
+                active_in_flight: 4,
+                wait_until_slot: false,
+                elapsed_wait_ms: 0,
+                acquire_timeout_ms: 60_000,
+                wait_attempt: 0,
+                backoff_ladder_ms: vec![15_000],
+            }),
+            ConcurrencyAdmitOutcome::RejectBusyFailover
+        );
+        assert_eq!(
+            run(ConcurrencyAdmitInput {
+                max_in_flight: Some(1),
+                active_in_flight: 1,
+                wait_until_slot: true,
+                elapsed_wait_ms: 0,
+                acquire_timeout_ms: 1_000,
+                wait_attempt: 0,
+                backoff_ladder_ms: vec![],
+            }),
+            ConcurrencyAdmitOutcome::WaitBackoff { wait_ms: 250 }
+        );
     }
 }

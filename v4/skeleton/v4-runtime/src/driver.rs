@@ -52,15 +52,17 @@ use crate::candidate_plan::{
     should_stream_upstream, success_health_event,
 };
 use crate::continuation_store::ContinuationStore;
+use crate::slot_store::{acquire_provider_slot, SlotStore};
 
 const MAX_ATTEMPTS: usize = 32;
 
-/// Per-listener runtime state sharing `ConfigManifest`, `HealthStore`, and `ContinuationStore`.
+/// Per-listener runtime state sharing `ConfigManifest`, `HealthStore`, `ContinuationStore`, and `SlotStore`.
 pub struct AppState {
     pub manifest: Arc<ConfigManifest>,
     pub server: CompiledServer,
     pub health_store: Arc<HealthStore>,
     pub continuation_store: Arc<ContinuationStore>,
+    pub slot_store: Arc<SlotStore>,
     pub abort_map: Arc<Mutex<HashMap<SocketAddr, Arc<Notify>>>>,
     pub generation: u64,
     pub supervisor_pid: u32,
@@ -72,6 +74,7 @@ impl AppState {
         server: CompiledServer,
         health_store: Arc<HealthStore>,
         continuation_store: Arc<ContinuationStore>,
+        slot_store: Arc<SlotStore>,
         generation: u64,
         supervisor_pid: u32,
     ) -> Self {
@@ -80,6 +83,7 @@ impl AppState {
             server,
             health_store,
             continuation_store,
+            slot_store,
             abort_map: Arc::new(Mutex::new(HashMap::new())),
             generation,
             supervisor_pid,
@@ -598,6 +602,29 @@ pub async fn handle_proxy_request_with_context(
         let direct_stream = is_direct_streaming_eligible(
             entry_protocol, target_protocol, want_stream, upstream_stream, compat_profile.as_deref(),
         );
+        let slot_guard = match state.manifest.provider(&provider_id) {
+            Some(cfg) => match acquire_provider_slot(&state.slot_store, cfg, &provider_id).await {
+                Ok(guard) => guard,
+                Err(code) => {
+                    log_event(
+                        "failed", req_seq, state.server.id().as_str(), state.server.port(),
+                        entry_protocol, &classified.primary_pool, project.as_deref(), color_key.as_deref(),
+                        session_key.as_deref(), provider_id.as_str(), &effective_model, &dispatch.key_alias,
+                        direct_stream || want_stream, 429, started, None, Some(code),
+                    );
+                    if has_remaining {
+                        apply_recovery_directive(&state, &mut excluded_providers, Some(provider_id), None, session_key.as_deref());
+                        exec_state = match retry_route(exec_state) {
+                            Ok(next) => next,
+                            Err(outcome) => return outcome,
+                        };
+                        continue;
+                    }
+                    return abort_outcome(exec_state, format!("{code}: provider slot busy"));
+                }
+            },
+            None => None,
+        };
         log_event(
             "route_selected", req_seq, state.server.id().as_str(), state.server.port(),
             entry_protocol, &classified.primary_pool, project.as_deref(), color_key.as_deref(),
@@ -628,6 +655,7 @@ pub async fn handle_proxy_request_with_context(
                 let model_owned = effective_model.clone();
                 let key_owned = dispatch.key_alias.clone();
                 tokio::spawn(async move {
+                    let _slot_guard = slot_guard;
                     let usage = usage_rx.await.unwrap_or_default();
                     log_event(
                         "completed", req_seq, &srv_id, srv_port,

@@ -16,7 +16,8 @@ pub use auth_circuit::{
     v4_config_auth_adjudicate_circuit, AuthEntryFacts, V4ConfigAuthColdPolicy, V4L0AuthColdPolicy,
 };
 pub use compiled::{
-    CompiledAuthEntry, CompiledInterface, CompiledProvider, CompiledRouteMember, CompiledServer,
+    CompiledAuthEntry, CompiledConcurrencyPolicy, CompiledInterface, CompiledProvider,
+    CompiledRouteMember, CompiledServer, DEFAULT_ACQUIRE_TIMEOUT_MS, DEFAULT_STALE_LEASE_MS,
 };
 pub use io::{check_config_file, load_config_manifest};
 pub use manifest::{
@@ -274,5 +275,45 @@ tiers = [[{ provider = "openai_main", model = "gpt-4o-mini" }]]
             .expect("circuit ok")
             .expect_err("modified table must flip verdict to rejection");
         assert_eq!(err.code(), "CFG_AUTH_MISSING_SECRET");
+    }
+
+    #[test]
+    fn concurrency_policy_parses_camel_and_snake_case_and_fails_closed() {
+        use v4_ontology::sealed::ProviderId;
+
+        let camel_toml = VALID_MULTI_PROTOCOL_TOML.replace(
+            r#"models = ["gpt-4o-mini"]"#,
+            "models = [\"gpt-4o-mini\"]\nsseFirstFrameTimeoutMs = 900000\n[providers.openai_main.concurrency]\nmaxInFlight = 4\nacquireTimeoutMs = 60000\nstaleLeaseMs = 300000\nwaitUntilSlot = true\nbackoffLadderMs = [15000, 35000, 69000]",
+        );
+        let m = run_publish(&camel_toml).expect("camelCase concurrency publishes");
+        let p = m.provider(&ProviderId::parse("openai_main").unwrap()).unwrap();
+        assert_eq!(p.sse_first_frame_timeout_ms(), 900_000);
+        assert_eq!(p.concurrency().max_in_flight(), Some(4));
+        assert_eq!(p.concurrency().acquire_timeout_ms(), 60_000);
+        assert_eq!(p.concurrency().stale_lease_ms(), 300_000);
+        assert!(p.concurrency().wait_until_slot());
+        assert_eq!(p.concurrency().backoff_ladder_ms(), &[15_000, 35_000, 69_000]);
+
+        let snake_toml = VALID_MULTI_PROTOCOL_TOML.replace(
+            r#"models = ["gpt-4o-mini"]"#,
+            "models = [\"gpt-4o-mini\"]\n[providers.openai_main.concurrency]\nmax_in_flight = 2\nwait_until_slot = false",
+        );
+        let ms = run_publish(&snake_toml).expect("snake_case concurrency publishes");
+        let ps = ms.provider(&ProviderId::parse("openai_main").unwrap()).unwrap();
+        assert_eq!(ps.concurrency().max_in_flight(), Some(2));
+        assert_eq!(ps.concurrency().acquire_timeout_ms(), DEFAULT_ACQUIRE_TIMEOUT_MS);
+        assert!(!ps.concurrency().wait_until_slot());
+
+        let zero_max = VALID_MULTI_PROTOCOL_TOML.replace(
+            r#"models = ["gpt-4o-mini"]"#,
+            "models = [\"gpt-4o-mini\"]\n[providers.openai_main.concurrency]\nmaxInFlight = 0",
+        );
+        assert_eq!(run_publish(&zero_max).expect_err("zero maxInFlight").code(), "CFG_INVALID_CONCURRENCY");
+
+        let zero_ladder = VALID_MULTI_PROTOCOL_TOML.replace(
+            r#"models = ["gpt-4o-mini"]"#,
+            "models = [\"gpt-4o-mini\"]\n[providers.openai_main.concurrency]\nmaxInFlight = 2\nbackoffLadderMs = [100, 0]",
+        );
+        assert_eq!(run_publish(&zero_ladder).expect_err("zero ladder").code(), "CFG_INVALID_CONCURRENCY");
     }
 }
