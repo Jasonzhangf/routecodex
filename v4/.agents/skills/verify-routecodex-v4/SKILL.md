@@ -1,6 +1,6 @@
 ---
 name: verify-routecodex-v4
-description: "RouteCodex V4 隔离实证验证：以独立 HOME、临时目录与随机回环端口通过 rccv4 CLI 和 HTTP 入口验证配置校验、静态凭证准入、10 本体表巡检、/health、/_routecodex/inspect、Chat JSON/SSE 转发及错误切换与 429 全耗尽中止，精确清理 PID 与 scratch 后保留证据。"
+description: "RouteCodex V4 隔离实证验证：以独立 HOME、临时目录与随机回环端口通过 rccv4 CLI、HTTP/SSE 与 WebSocket 入口验证配置校验、11 芯片/10 本体表巡检、/health、四协议矩阵（Direct/Relay）、compat_profile 字段变换、tool_call 泄露收割、Responses WS 双轮往返及错误切换与 429 全耗尽中止，精确清理 PID 与 scratch 后保留证据。"
 ---
 
 # RouteCodex V4 隔离实证验证
@@ -18,14 +18,18 @@ description: "RouteCodex V4 隔离实证验证：以独立 HOME、临时目录�
 ## Drive
 
 1. 通过公开 CLI 驱动 `rccv4 config check -c <file>` 与 `rccv4 ontology inspect`，覆盖合法配置、`oauth` 拒绝、未知协议拒绝、缺失 `default` 路由池拒绝与 10 对象清单检查。
-2. 在空闲回环端口启动受控 Python mock 上游与隔离 `rccv4 server start -c <cfg>`，通过 HTTP 公开入口驱动：
-   - `GET /health` 与 `GET /_routecodex/inspect`
-   - `POST /v1/chat/completions` JSON 与 `stream: true` SSE（校验 `data: [DONE]` 与 `mock-requests.jsonl`）
+2. 在空闲回环端口启动受控 Python mock 上游与隔离 `rccv4 server start -c <cfg>`，通过公开 HTTP/SSE 与 WebSocket 入口驱动：
+   - `GET /health`（`version == "v4-m2"`）与 `GET /_routecodex/inspect`
+   - `POST /v1/chat/completions` JSON 与 `stream: true` SSE（校验 `data: [DONE]`）
+   - `POST /v1/responses` JSON 与 SSE（`event: response.completed`）、`POST /v1/messages` JSON 与 SSE（`message_stop`）、`POST /v1beta/models/m1:generateContent` JSON 及跨协议 `Relay` 转发
+   - `compat_profile = "deepseek_console"` 裁剪 `/store` 并重命名 `/max_completion_tokens` -> `/max_tokens`
+   - `<tool_call><invoke name="get_weather"><parameter name="city">SF</parameter></invoke></tool_call>` 泄露收割为结构化 `tool_calls`
+   - `GET /v1/responses` WebSocket 双轮 JSON 往返（`scripts/ws_probe.py`）
    - `p1` HTTP 500 -> `p2` 200、`p1` 空 200 -> 内部 502 -> `p2` 200、`p1`/`p2` 双 429 全耗尽中止连接（不泄露 HTTP 429 或原始错误正文）。
 
 ## Evidence
 
-所有 stdout/stderr、HTTP 响应、`mock-requests.jsonl`、退出码与 `summary.json` 独立落盘到 `v4/.appsdk-control/verification/routecodex-v4/evidence/<run-id>/`，与 `scratch` 目录物理分离。
+所有 stdout/stderr、HTTP/WS 响应、`mock-requests.jsonl`、退出码与 `summary.json` 独立落盘到 `v4/.appsdk-control/verification/routecodex-v4/evidence/<run-id>/`，与 `scratch` 目录物理分离。
 
 ## Cleanup
 
@@ -38,3 +42,5 @@ description: "RouteCodex V4 隔离实证验证：以独立 HOME、临时目录�
 - [features/server-health.md](features/server-health.md)
 - [features/chat-forwarding.md](features/chat-forwarding.md)
 - [features/error-failover.md](features/error-failover.md)
+- [features/protocol-matrix.md](features/protocol-matrix.md)
+- [features/tool-harvest.md](features/tool-harvest.md)

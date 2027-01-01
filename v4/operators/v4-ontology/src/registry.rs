@@ -85,6 +85,9 @@ pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
     ChipRegistryRow::new("routecodex.v4.router.select_target", "L1", "V4RouterSelectColdPolicy", "route-select-input", "route-select-outcome", "Pure", "v4-router", ""),
     ChipRegistryRow::new("routecodex.v4.error.adjudicate", "L1", "V4ErrorAdjudicateColdPolicy", "error-source-facts", "error-settlement-outcome", "Pure", "v4-error", ""),
     ChipRegistryRow::new("routecodex.v4.protocol.settle_response", "L1", "V4ProtocolSettleColdPolicy", "raw-response-input", "delivery-settlement-outcome", "Pure", "v4-protocol", ""),
+    ChipRegistryRow::new("routecodex.v4.protocol.project_request", "L1", "V4ProtocolProjectColdPolicy", "request-project-input", "request-project-output", "Pure", "v4-protocol", ""),
+    ChipRegistryRow::new("routecodex.v4.protocol.harvest_tools", "L1", "V4ProtocolHarvestColdPolicy", "tool-harvest-input", "tool-harvest-output", "Pure", "v4-protocol", ""),
+    ChipRegistryRow::new("routecodex.v4.compat.apply", "L1", "V4CompatApplyColdPolicy", "compat-apply-input", "compat-apply-output", "Pure", "v4-compat", ""),
 ];
 
 // @table:decisions id=v4.decisions.ontology_non_empty object=ConfigManifest
@@ -247,12 +250,12 @@ mod tests {
             .expect("verify circuit passes");
         assert_eq!(summary["status"], "ok");
         assert_eq!(summary["object_count"], 10);
-        assert_eq!(summary["chip_count"], 8);
+        assert_eq!(summary["chip_count"], 11);
         assert_eq!(summary["relation_count"], RELATIONS.len());
 
         let inspected = inspect_ontology_json();
         assert_eq!(inspected["object_count"], 10);
-        assert_eq!(inspected["chip_count"], 8);
+        assert_eq!(inspected["chip_count"], 11);
     }
 
     #[test]
@@ -263,7 +266,7 @@ mod tests {
                 OntologyVerifyInput {
                     object_count: 0,
                     relation_count: 13,
-                    chip_count: 8,
+                    chip_count: 11,
                 },
             )
             .expect_err("zero object count must fail closed");

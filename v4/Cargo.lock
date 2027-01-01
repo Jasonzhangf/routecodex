@@ -1598,6 +1598,9 @@ dependencies = [
 name = "v4-compat"
 version = "0.1.0"
 dependencies = [
+ "appsdk-chip-compiler",
+ "pipeline_runtime",
+ "serde_json",
  "v4-ontology",
 ]
 
@@ -1663,11 +1666,13 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "clap",
+ "futures-util",
  "pipeline_runtime",
  "serde_json",
  "tokio",
  "tracing",
  "uuid",
+ "v4-compat",
  "v4-config",
  "v4-error",
  "v4-ontology",

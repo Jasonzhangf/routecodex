@@ -6,6 +6,7 @@
     { "path": "operators/v4-transport/src/credentials.rs", "reason": "Thin env and file IO shell resolving static credentials" },
     { "path": "operators/v4-transport/src/http_client.rs", "reason": "Thin reqwest HTTP/SSE upstream buffering shell consuming DispatchAuth" },
     { "path": "skeleton/v4-runtime/src/driver.rs", "reason": "Thin external retry loop driving RequestExecution FSM and SESE circuits" },
+    { "path": "skeleton/v4-runtime/src/ws.rs", "reason": "Thin Axum WebSocket shell driving WsSession FSM across multi-turn Responses requests" },
     { "path": "skeleton/v4-runtime/src/server.rs", "reason": "Thin Axum HTTP/SSE listener and route dispatch shell" },
     { "path": "skeleton/v4-runtime/src/main.rs", "reason": "Thin CLI argument dispatch and stdout/stderr shell" }
   ]

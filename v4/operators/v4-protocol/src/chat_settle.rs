@@ -127,7 +127,7 @@ impl V4L0FsmTransitionPolicy<ResponseDeliveryState, ResponseDeliveryEvent, Respo
     }
 }
 
-fn is_non_empty_str(raw: &str) -> bool {
+pub(crate) fn is_non_empty_str(raw: &str) -> bool {
     logic::not(raw.trim().is_empty())
 }
 
@@ -191,7 +191,7 @@ fn step_decide_deliverability(
     )
 }
 
-fn insert_if_present(target: &mut Map<String, Value>, key: &str, value: Option<Value>) {
+pub(crate) fn insert_if_present(target: &mut Map<String, Value>, key: &str, value: Option<Value>) {
     let _ = value.map(|v| target.insert(key.to_owned(), v));
 }
 

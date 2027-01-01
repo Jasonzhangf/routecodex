@@ -1,4 +1,4 @@
-//! Thin Axum HTTP/SSE listener and route dispatch shell.
+//! Thin Axum HTTP/SSE/WS listener and route dispatch shell.
 //!
 //! Registered in `tools/v4-ast-gate/shell-allowlist.json`.
 
@@ -6,7 +6,7 @@ use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::{ConnectInfo, State};
+use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -16,9 +16,10 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use v4_config::ConfigManifest;
-use v4_protocol::format_sse_frame;
+use v4_protocol::{format_sse_frame, WireProtocol};
 
-use crate::driver::{handle_chat_completions, AppState, DriverOutcome};
+use crate::driver::{handle_proxy_request, AppState, DriverOutcome};
+use crate::ws::get_responses_ws;
 
 struct AbortEntryGuard {
     state: Arc<AppState>,
@@ -36,7 +37,7 @@ impl Drop for AbortEntryGuard {
 async fn get_health() -> impl IntoResponse {
     Json(json!({
         "status": "ok",
-        "version": "v4-m1",
+        "version": "v4-m2",
         "generation": 1
     }))
 }
@@ -76,12 +77,23 @@ async fn trigger_transport_abort(state: &AppState, peer: SocketAddr, reason: &st
     }
 }
 
-async fn post_chat_completions(
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    State(state): State<Arc<AppState>>,
-    Json(req_body): Json<Value>,
+async fn dispatch_http_proxy(
+    state: Arc<AppState>,
+    peer: SocketAddr,
+    entry_protocol: WireProtocol,
+    model_hint: Option<String>,
+    req_body: Value,
+    force_stream: Option<bool>,
 ) -> Response {
-    match handle_chat_completions(state.clone(), req_body).await {
+    match handle_proxy_request(
+        state.clone(),
+        entry_protocol,
+        model_hint,
+        req_body,
+        force_stream,
+    )
+    .await
+    {
         DriverOutcome::Json { status, body } => {
             let code = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
             (code, Json(body)).into_response()
@@ -107,11 +119,95 @@ async fn post_chat_completions(
     }
 }
 
+async fn post_chat_completions(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    Json(req_body): Json<Value>,
+) -> Response {
+    dispatch_http_proxy(state, peer, WireProtocol::OpenAiChat, None, req_body, None).await
+}
+
+async fn post_responses(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    Json(req_body): Json<Value>,
+) -> Response {
+    dispatch_http_proxy(
+        state,
+        peer,
+        WireProtocol::OpenAiResponses,
+        None,
+        req_body,
+        None,
+    )
+    .await
+}
+
+async fn post_messages(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    Json(req_body): Json<Value>,
+) -> Response {
+    dispatch_http_proxy(
+        state,
+        peer,
+        WireProtocol::AnthropicMessages,
+        None,
+        req_body,
+        None,
+    )
+    .await
+}
+
+fn parse_gemini_model_action(raw: &str) -> Result<(String, bool), &'static str> {
+    let trimmed = raw.trim().trim_start_matches('/');
+    let (model, stream) = if let Some(m) = trimmed.strip_suffix(":streamGenerateContent") {
+        (m, true)
+    } else if let Some(m) = trimmed.strip_suffix(":generateContent") {
+        (m, false)
+    } else {
+        return Err("UNSUPPORTED_GEMINI_ACTION");
+    };
+    if model.is_empty() {
+        return Err("EMPTY_GEMINI_MODEL");
+    }
+    Ok((model.to_owned(), stream))
+}
+
+async fn post_gemini_models(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(model_action): Path<String>,
+    State(state): State<Arc<AppState>>,
+    Json(req_body): Json<Value>,
+) -> Response {
+    let (model, stream) = match parse_gemini_model_action(&model_action) {
+        Ok(parsed) => parsed,
+        Err(code) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": code }))).into_response();
+        }
+    };
+    dispatch_http_proxy(
+        state,
+        peer,
+        WireProtocol::GeminiChat,
+        Some(model),
+        req_body,
+        Some(stream),
+    )
+    .await
+}
+
 fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/health", get(get_health))
         .route("/_routecodex/inspect", get(get_inspect))
         .route("/v1/chat/completions", post(post_chat_completions))
+        .route(
+            "/v1/responses",
+            post(post_responses).get(get_responses_ws),
+        )
+        .route("/v1/messages", post(post_messages))
+        .route("/v1beta/models/*model_action", post(post_gemini_models))
         .with_state(state)
 }
 
@@ -177,7 +273,7 @@ async fn relay_connection(client: TcpStream, inner_addr: SocketAddr, state: Arc<
     }
 }
 
-/// Run the V4 HTTP server in foreground using the primary enabled server configuration.
+/// Run the V4 HTTP/WS server in foreground using the primary enabled server configuration.
 pub async fn run_server(manifest: ConfigManifest) -> Result<(), String> {
     let primary = manifest
         .primary_server()

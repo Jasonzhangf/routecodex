@@ -159,6 +159,29 @@ tiers = [[{ provider = "openai_main", model = "gpt-4o-mini" }]]
         assert_eq!(provider.auth_entries()[2].token_file(), Some("/etc/secrets/token"));
         assert_eq!(provider.auth_entries()[3].secret_file(), Some("/etc/secrets/store"));
         assert_eq!(provider.auth_entries()[3].secret_key(), Some("k1"));
+        assert_eq!(provider.compat_profile(), None);
+    }
+
+    #[test]
+    fn compat_profile_round_trips_trimmed_from_toml() {
+        use v4_ontology::sealed::ProviderId;
+
+        let toml = VALID_MULTI_PROTOCOL_TOML.replace(
+            r#"models = ["gpt-4o-mini"]"#,
+            "models = [\"gpt-4o-mini\"]\ncompat_profile = \"  deepseek_console  \"",
+        );
+        let manifest = run_publish(&toml).expect("valid config with compat_profile publishes");
+        let pid = ProviderId::parse("openai_main").expect("valid provider id");
+        let provider = manifest.provider(&pid).expect("provider found");
+        assert_eq!(provider.compat_profile(), Some("deepseek_console"));
+
+        let blank_toml = VALID_MULTI_PROTOCOL_TOML.replace(
+            r#"models = ["gpt-4o-mini"]"#,
+            "models = [\"gpt-4o-mini\"]\ncompat_profile = \"   \"",
+        );
+        let blank_manifest = run_publish(&blank_toml).expect("blank compat_profile publishes");
+        let blank_provider = blank_manifest.provider(&pid).expect("provider found");
+        assert_eq!(blank_provider.compat_profile(), None);
     }
 
     #[test]

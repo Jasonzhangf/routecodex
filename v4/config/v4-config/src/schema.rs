@@ -25,6 +25,8 @@ pub(crate) struct RawProviderConfig {
     pub(crate) protocol: String,
     pub(crate) base_url: String,
     pub(crate) models: Vec<String>,
+    #[serde(default)]
+    pub(crate) compat_profile: Option<String>,
     pub(crate) auth: RawProviderAuth,
 }
 
