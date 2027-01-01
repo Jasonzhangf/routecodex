@@ -65,6 +65,8 @@ enum TopCommand {
         lines: usize,
         #[arg(long = "no-wait", default_value_t = false)]
         no_wait: bool,
+        #[arg(long = "json", default_value_t = false)]
+        json: bool,
         #[arg(long = "state-dir")]
         state_dir: Option<PathBuf>,
     },
@@ -479,10 +481,11 @@ fn main() -> ExitCode {
         TopCommand::Watch {
             lines,
             no_wait,
+            json,
             state_dir,
             ..
         } => match resolve_state_dir(state_dir) {
-            Ok(dir) => run_watch(&dir, lines, no_wait),
+            Ok(dir) => run_watch(&dir, lines, no_wait, json),
             Err(err) => {
                 eprintln!("{err}");
                 ExitCode::from(1)

@@ -8,6 +8,7 @@ pub mod driver;
 pub mod images;
 pub mod server;
 pub mod watch;
+pub mod watch_format;
 pub mod ws;
 
 pub use v4_ontology::states::{

@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use crate::watch_format::{format_watch_line, should_use_color, stdout_is_tty};
+
 /// Expand a leading `~/` prefix using `$HOME`.
 pub fn expand_home_path(raw: &str) -> PathBuf {
     let trimmed = raw.trim();
@@ -67,13 +69,28 @@ pub fn read_last_lines(path: &Path, max_lines: usize) -> Result<Vec<String>, Str
     Ok(ring.into_iter().collect())
 }
 
+fn emit_line(line: &str, raw_json: bool, use_color: bool) {
+    if raw_json {
+        println!("{line}");
+    } else {
+        let formatted = format_watch_line(line, use_color);
+        if !formatted.is_empty() {
+            println!("{formatted}");
+        }
+    }
+}
+
 /// Print the last `lines` lines of `<state_dir>/server.log`, and follow until Ctrl-C unless `no_wait`.
-pub fn run_watch(state_dir: &Path, lines: usize, no_wait: bool) -> ExitCode {
+pub fn run_watch(state_dir: &Path, lines: usize, no_wait: bool, raw_json: bool) -> ExitCode {
     let log_path = state_dir.join("server.log");
+    let use_color = !raw_json && should_use_color(stdout_is_tty());
+    if !raw_json {
+        println!("[RouteCodexV4] Watching daemon ({})", log_path.display());
+    }
     match read_last_lines(&log_path, lines) {
         Ok(initial) => {
             for line in initial {
-                println!("{line}");
+                emit_line(&line, raw_json, use_color);
             }
         }
         Err(err) => {
@@ -98,6 +115,7 @@ pub fn run_watch(state_dir: &Path, lines: usize, no_wait: bool) -> ExitCode {
 
     let follow_res = rt.block_on(async move {
         let mut offset = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
+        let mut pending = String::new();
         let mut ticker = tokio::time::interval(Duration::from_millis(200));
         loop {
             tokio::select! {
@@ -109,12 +127,14 @@ pub fn run_watch(state_dir: &Path, lines: usize, no_wait: bool) -> ExitCode {
                         Ok(m) => m.len(),
                         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                             offset = 0;
+                            pending.clear();
                             continue;
                         }
                         Err(err) => return Err(format!("WATCH_STAT_FAILED: {err}")),
                     };
                     if len < offset {
                         offset = 0;
+                        pending.clear();
                     }
                     if len == offset {
                         continue;
@@ -129,7 +149,15 @@ pub fn run_watch(state_dir: &Path, lines: usize, no_wait: bool) -> ExitCode {
                     let mut buf = String::new();
                     if let Ok(n) = file.read_to_string(&mut buf) {
                         offset += n as u64;
-                        print!("{buf}");
+                        if raw_json {
+                            print!("{buf}");
+                        } else {
+                            pending.push_str(&buf);
+                            while let Some(pos) = pending.find('\n') {
+                                let line = pending.drain(..=pos).collect::<String>();
+                                emit_line(line.trim_end_matches(&['\r', '\n'][..]), false, use_color);
+                            }
+                        }
                     }
                 }
             }

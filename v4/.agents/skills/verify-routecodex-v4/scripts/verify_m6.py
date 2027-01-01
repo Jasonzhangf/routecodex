@@ -266,10 +266,15 @@ def verify_m6(ev_dir_str, mock_log_str, port_a, port_b, port_c):
     assert gem_reqs, "missing SCENARIO_GEMINI_AUTH"
     assert gem_reqs[-1]["x_goog_api_key"] == "sk-m6-gem-secret", gem_reqs[-1]
 
-    # 8. watch -n 20 --no-wait shows structured 1-line JSON access log without secrets
+    # 8. watch -n 20 --no-wait renders V3-style aligned output; --json emits raw JSONL without secrets
     watch_out = (ev / "m6-watch.stdout").read_text(encoding="utf-8")
+    assert "[RouteCodexV4] Watching daemon" in watch_out, f"missing watch header:\n{watch_out}"
+    assert "▶" in watch_out and "✅" in watch_out and "elapsedMs=" in watch_out, (
+        f"missing V3-style watch markers:\n{watch_out}"
+    )
+    watch_json_out = (ev / "m6-watch-json.stdout").read_text(encoding="utf-8")
     json_lines = []
-    for line in watch_out.splitlines():
+    for line in watch_json_out.splitlines():
         line = line.strip()
         if line.startswith("{") and line.endswith("}"):
             try:
@@ -278,9 +283,16 @@ def verify_m6(ev_dir_str, mock_log_str, port_a, port_b, port_c):
                     json_lines.append(obj)
             except json.JSONDecodeError:
                 pass
-    assert json_lines, f"no structured access log found in watch output:\n{watch_out}"
+    assert json_lines, f"no structured access log found in watch --json output:\n{watch_json_out}"
+    assert any(obj.get("event") == "route_selected" and obj.get("req_seq") for obj in json_lines), (
+        f"missing M8 route_selected event with req_seq:\n{watch_json_out}"
+    )
+    assert any(obj.get("event") == "completed" and obj.get("req_seq") for obj in json_lines), (
+        f"missing M8 completed event with req_seq:\n{watch_json_out}"
+    )
     for secret in ("sk-m6-p1", "sk-m6-p2", "sk-m6-ant-secret", "sk-m6-gem-secret", "sk-m6-img-secret"):
-        assert secret not in watch_out, f"secret leaked into server.log: {secret}"
+        assert secret not in watch_out, f"secret leaked into formatted watch output: {secret}"
+        assert secret not in watch_json_out, f"secret leaked into watch --json output: {secret}"
 
     # 9. M7: --port single-port filter on disabled srv_canary persists across restart
     hc1 = json.loads((ev / "m7-canary-health-g1.body").read_text(encoding="utf-8"))

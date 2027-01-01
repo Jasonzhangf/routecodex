@@ -12,6 +12,7 @@
     { "path": "skeleton/v4-runtime/src/access_log.rs", "reason": "Thin 1-line JSON access log emitter to stderr without secrets or payloads" },
     { "path": "skeleton/v4-runtime/src/images.rs", "reason": "Thin OpenAI images generation forwarding shell using OpenAiImages pool" },
     { "path": "skeleton/v4-runtime/src/watch.rs", "reason": "Thin server.log tail/follow and CLI config path expansion shell" },
+    { "path": "skeleton/v4-runtime/src/watch_format.rs", "reason": "Thin V3-style aligned console formatter for server.log JSONL lines" },
     { "path": "skeleton/v4-runtime/src/driver.rs", "reason": "Thin external retry loop driving RequestExecution FSM and SESE circuits" },
     { "path": "skeleton/v4-runtime/src/ws.rs", "reason": "Thin Axum WebSocket shell driving WsSession FSM across multi-turn Responses requests" },
     { "path": "skeleton/v4-runtime/src/server.rs", "reason": "Thin Axum HTTP/SSE listener and route dispatch shell" },

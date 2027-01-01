@@ -12,10 +12,12 @@ pub mod stream_client;
 pub use credentials::{resolve_static_credential, resolve_static_credential_for_provider};
 pub use http_client::{
     execute_attempt, filter_custom_headers, ProviderAttemptOutcome, ProviderWireRequest,
-    UpstreamAuthScheme,
+    StreamUsageSummary, UpstreamAuthScheme,
 };
 pub use sse_fold::fold_sse_to_completion_json;
-pub use stream_client::{execute_streaming_attempt, is_deliverable_responses_item};
+pub use stream_client::{
+    execute_streaming_attempt, extract_usage_from_value, is_deliverable_responses_item,
+};
 pub use v4_ontology::sealed::DispatchAuth;
 pub use v4_ontology::states::{
     ProviderAttemptAction, ProviderAttemptEvent, ProviderAttemptState,
@@ -560,5 +562,90 @@ mod tests {
             serde_json::from_str(ctc["function"]["arguments"].as_str().expect("args json"))
                 .expect("args parses as json");
         assert_eq!(completed_args["input"], "direct-patch");
+    }
+
+    #[test]
+    fn extract_usage_covers_chat_responses_anthropic_and_gemini() {
+        let chat = serde_json::json!({
+            "choices": [{ "finish_reason": "tool_calls" }],
+            "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 25,
+                "total_tokens": 125,
+                "prompt_tokens_details": { "cached_tokens": 40 }
+            }
+        });
+        assert_eq!(
+            extract_usage_from_value(&chat),
+            StreamUsageSummary {
+                finish_reason: Some("tool_calls".to_owned()),
+                input_tokens: Some(100),
+                output_tokens: Some(25),
+                cached_tokens: Some(40),
+                total_tokens: Some(125),
+            }
+        );
+
+        let resp = serde_json::json!({
+            "object": "response",
+            "status": "completed",
+            "usage": {
+                "input_tokens": 300,
+                "output_tokens": 50,
+                "total_tokens": 350,
+                "input_tokens_details": { "cached_tokens": 150 }
+            }
+        });
+        assert_eq!(
+            extract_usage_from_value(&resp),
+            StreamUsageSummary {
+                finish_reason: Some("completed".to_owned()),
+                input_tokens: Some(300),
+                output_tokens: Some(50),
+                cached_tokens: Some(150),
+                total_tokens: Some(350),
+            }
+        );
+
+        let ant = serde_json::json!({
+            "type": "message",
+            "stop_reason": "end_turn",
+            "usage": {
+                "input_tokens": 10,
+                "cache_read_input_tokens": 80,
+                "cache_creation_input_tokens": 10,
+                "output_tokens": 20
+            }
+        });
+        assert_eq!(
+            extract_usage_from_value(&ant),
+            StreamUsageSummary {
+                finish_reason: Some("end_turn".to_owned()),
+                input_tokens: Some(100),
+                output_tokens: Some(20),
+                cached_tokens: Some(80),
+                total_tokens: Some(120),
+            }
+        );
+
+        let gem = serde_json::json!({
+            "candidates": [{ "finishReason": "STOP" }],
+            "usageMetadata": {
+                "promptTokenCount": 60,
+                "candidatesTokenCount": 12,
+                "totalTokenCount": 72,
+                "cachedContentTokenCount": 30
+            }
+        });
+        assert_eq!(
+            extract_usage_from_value(&gem),
+            StreamUsageSummary {
+                finish_reason: Some("STOP".to_owned()),
+                input_tokens: Some(60),
+                output_tokens: Some(12),
+                cached_tokens: Some(30),
+                total_tokens: Some(72),
+            }
+        );
     }
 }
