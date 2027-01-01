@@ -96,15 +96,20 @@ struct ConsoleRequestMeta {
     color_key: Option<String>,
 }
 
-fn first_header(headers: &HeaderMap, names: &[&str]) -> Option<String> {
-    names.iter().find_map(|name| {
-        headers
-            .get(*name)
-            .and_then(|v| v.to_str().ok())
+fn first_non_empty<'a>(
+    keys: &[&str],
+    mut lookup: impl FnMut(&str) -> Option<&'a str>,
+) -> Option<String> {
+    keys.iter().find_map(|key| {
+        lookup(key)
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
     })
+}
+
+fn first_header(headers: &HeaderMap, names: &[&str]) -> Option<String> {
+    first_non_empty(names, |name| headers.get(name).and_then(|v| v.to_str().ok()))
 }
 
 fn extract_cwd_from_text(text: &str) -> Option<String> {
@@ -176,8 +181,41 @@ fn project_basename(raw: &str) -> Option<String> {
     (!cleaned.is_empty()).then(|| cleaned.to_owned())
 }
 
+fn first_json_str(obj: Option<&Value>, keys: &[&str]) -> Option<String> {
+    let target = obj?;
+    first_non_empty(keys, |key| target.get(key).and_then(Value::as_str))
+}
+
+fn extract_body_cache_key(req_body: &Value) -> Option<String> {
+    first_json_str(Some(req_body), &["prompt_cache_key", "prompt_cache_id"])
+        .or_else(|| first_json_str(req_body.get("metadata"), &["prompt_cache_key", "prompt_cache_id"]))
+}
+
+fn extract_body_session_or_cache_key(req_body: &Value) -> Option<String> {
+    extract_body_cache_key(req_body)
+        .or_else(|| first_json_str(Some(req_body), &["session_id", "conversation_id", "thread_id"]))
+        .or_else(|| {
+            first_json_str(
+                req_body.get("metadata"),
+                &["session_id", "conversation_id", "user_id"],
+            )
+        })
+        .or_else(|| first_json_str(Some(req_body), &["user"]))
+}
+
 fn extract_console_meta(headers: &HeaderMap, req_body: &Value) -> ConsoleRequestMeta {
-    let session_id = first_header(
+    let prompt_cache_key = first_header(
+        headers,
+        &[
+            "x-prompt-cache-key",
+            "prompt-cache-key",
+            "prompt_cache_key",
+            "prompt-cache-id",
+            "prompt_cache_id",
+        ],
+    )
+    .or_else(|| extract_body_cache_key(req_body));
+    let header_session = first_header(
         headers,
         &[
             "session-id",
@@ -193,6 +231,7 @@ fn extract_console_meta(headers: &HeaderMap, req_body: &Value) -> ConsoleRequest
             "x-routecodex-conversation-id",
         ],
     );
+    let session_id = header_session.or_else(|| extract_body_session_or_cache_key(req_body));
     let project = first_header(
         headers,
         &["x-routecodex-workdir", "x-rcc-workdir", "x-workdir"],
@@ -211,12 +250,14 @@ fn extract_console_meta(headers: &HeaderMap, req_body: &Value) -> ConsoleRequest
         None
     };
 
-    let color_key = session_id.clone().or_else(|| match (client, project.as_deref()) {
-        (Some(c), Some(p)) => Some(format!("rcc-session:{c}:{p}")),
-        (Some(c), None) => Some(format!("rcc-session:{c}")),
-        (None, Some(p)) => Some(format!("rcc-session:{p}")),
-        (None, None) => None,
-    });
+    let color_key = prompt_cache_key
+        .or_else(|| session_id.clone())
+        .or_else(|| match (client, project.as_deref()) {
+            (Some(c), Some(p)) => Some(format!("rcc-session:{c}:{p}")),
+            (Some(c), None) => Some(format!("rcc-session:{c}")),
+            (None, Some(p)) => Some(format!("rcc-session:{p}")),
+            (None, None) => None,
+        });
 
     ConsoleRequestMeta {
         session_id,
@@ -559,4 +600,48 @@ pub async fn run_server(
         task.abort();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_console_meta_prioritizes_cache_key_and_session_over_project() {
+        let mut headers = HeaderMap::new();
+        headers.insert("user-agent", HeaderValue::from_static("codex-cli/1.0"));
+        headers.insert("x-workdir", HeaderValue::from_static("/Users/me/repo"));
+
+        let meta_ck = extract_console_meta(
+            &headers,
+            &json!({ "prompt_cache_key": "cache-alpha" }),
+        );
+        assert_eq!(meta_ck.color_key.as_deref(), Some("cache-alpha"));
+        assert_eq!(meta_ck.session_id.as_deref(), Some("cache-alpha"));
+        assert_eq!(meta_ck.project.as_deref(), Some("repo"));
+
+        let meta_cid = extract_console_meta(
+            &headers,
+            &json!({ "prompt_cache_id": "cache-beta" }),
+        );
+        assert_eq!(meta_cid.color_key.as_deref(), Some("cache-beta"));
+        assert_eq!(meta_cid.session_id.as_deref(), Some("cache-beta"));
+
+        let mut sess_headers = headers.clone();
+        sess_headers.insert("x-session-id", HeaderValue::from_static("sess-gamma"));
+        let meta_sess = extract_console_meta(&sess_headers, &json!({}));
+        assert_eq!(meta_sess.color_key.as_deref(), Some("sess-gamma"));
+        assert_eq!(meta_sess.session_id.as_deref(), Some("sess-gamma"));
+
+        let meta_ck_beats_sess = extract_console_meta(
+            &sess_headers,
+            &json!({ "prompt_cache_key": "cache-override" }),
+        );
+        assert_eq!(meta_ck_beats_sess.color_key.as_deref(), Some("cache-override"));
+        assert_eq!(meta_ck_beats_sess.session_id.as_deref(), Some("sess-gamma"));
+
+        let meta_fallback = extract_console_meta(&headers, &json!({}));
+        assert_eq!(meta_fallback.color_key.as_deref(), Some("rcc-session:codex:repo"));
+        assert_eq!(meta_fallback.session_id, None);
+    }
 }
