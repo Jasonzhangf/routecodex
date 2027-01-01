@@ -94,6 +94,7 @@ pub async fn handle_images_generations(state: Arc<AppState>, mut req_body: Value
             api_key,
             body: req_body.clone(),
             timeout_ms,
+            sse_first_frame_timeout_ms: 0,
             headers: provider_cfg.headers().to_vec(),
             auth_scheme: UpstreamAuthScheme::Bearer,
         };

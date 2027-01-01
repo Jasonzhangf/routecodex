@@ -25,23 +25,43 @@ use v4_ontology::states::{
     RequestExecutionEvent, RequestExecutionState, REQUEST_EXECUTION_TRANSITIONS,
 };
 use v4_protocol::{
-    normalize_upstream_response, project_client_response, project_history_images_to_text,
-    v4_protocol_continuation_bind_circuit, v4_protocol_harvest_tools_circuit,
-    v4_protocol_project_request_circuit, v4_protocol_settle_response_circuit,
-    ContinuationBindInput, ContinuationBindOutcome, DeliverySettlementOutcome, RawResponseInput,
-    RequestProjectInput, SseFrame, ToolHarvestInput, ToolHarvestOutcome, WireProtocol,
-    DEFAULT_CONTINUATION_BIND_POLICY, DEFAULT_PROTOCOL_HARVEST_POLICY,
-    DEFAULT_PROTOCOL_PROJECT_POLICY, DEFAULT_PROTOCOL_SETTLE_POLICY,
+    format_sse_frame, normalize_upstream_response, project_client_response,
+    project_history_images_to_text, v4_protocol_continuation_bind_circuit,
+    v4_protocol_harvest_tools_circuit, v4_protocol_project_request_circuit,
+    v4_protocol_settle_response_circuit, ContinuationBindInput, ContinuationBindOutcome,
+    DeliverySettlementOutcome, RawResponseInput, RequestProjectInput, SseFrame, StreamTranslator,
+    ToolHarvestInput, ToolHarvestOutcome, WireProtocol, DEFAULT_CONTINUATION_BIND_POLICY,
+    DEFAULT_PROTOCOL_HARVEST_POLICY, DEFAULT_PROTOCOL_PROJECT_POLICY,
+    DEFAULT_PROTOCOL_SETTLE_POLICY,
 };
 use v4_router::{
     v4_router_select_circuit, HealthStore, ProviderHealthEvent, RouteSelectInput,
     RouteSelectOutcome, DEFAULT_ROUTER_SELECT_POLICY,
 };
 use v4_transport::{
-    execute_attempt, execute_streaming_attempt, extract_usage_from_value,
-    resolve_static_credential_for_provider, ProviderAttemptOutcome, ProviderWireRequest,
-    StreamUsageSummary,
+    execute_attempt, execute_streaming_attempt, execute_streaming_attempt_with_translator,
+    extract_usage_from_value, resolve_static_credential_for_provider, ProviderAttemptOutcome,
+    ProviderWireRequest, SseLineTranslator, StreamUsageSummary,
 };
+
+fn frames_to_bytes(frames: Vec<SseFrame>) -> Vec<Vec<u8>> {
+    frames
+        .into_iter()
+        .map(|frame| format_sse_frame(&frame).into_bytes())
+        .collect()
+}
+
+struct ProtocolSseTranslator(StreamTranslator);
+
+impl SseLineTranslator for ProtocolSseTranslator {
+    fn translate_line(&mut self, line: &str) -> Vec<Vec<u8>> {
+        frames_to_bytes(self.0.push_line(line))
+    }
+
+    fn finish(&mut self) -> Vec<Vec<u8>> {
+        frames_to_bytes(self.0.finish())
+    }
+}
 
 use crate::access_log::{emit_access_log, next_req_seq, sanitize_error_hint, AccessLogEntry};
 use crate::candidate_plan::{
@@ -297,6 +317,7 @@ fn build_outbound_request(
     base_url: &str,
     compat_profile: Option<&str>,
     timeout_ms: u64,
+    sse_first_frame_timeout_ms: u64,
     headers: Vec<(String, String)>,
     model: &str,
     req_body: &Value,
@@ -326,7 +347,7 @@ fn build_outbound_request(
     }
     Ok(ProviderWireRequest {
         base_url: base_url.to_owned(), path: projected.path, api_key, body,
-        timeout_ms, headers, auth_scheme: auth_scheme_for_protocol(target_protocol),
+        timeout_ms, sse_first_frame_timeout_ms, headers, auth_scheme: auth_scheme_for_protocol(target_protocol),
     })
 }
 
@@ -410,7 +431,8 @@ fn prepare_provider_attempt(
     let api_key = resolve_provider_key(provider_cfg, key_alias).map_err(|err| (true, err))?;
     let wire_req = build_outbound_request(
         entry_protocol, target_protocol, &base_url, compat_profile.as_deref(),
-        timeout_ms, provider_cfg.headers().to_vec(), model, req_body, api_key, upstream_stream,
+        timeout_ms, provider_cfg.sse_first_frame_timeout_ms(),
+        provider_cfg.headers().to_vec(), model, req_body, api_key, upstream_stream,
     )
     .map_err(|err| (err.starts_with("COMPAT_INCOMPATIBLE_CIPHER_ONLY"), err))?;
     Ok((target_protocol, compat_profile, upstream_stream, wire_req))
@@ -610,6 +632,11 @@ pub async fn handle_proxy_request_with_context(
         let direct_stream = is_direct_streaming_eligible(
             entry_protocol, target_protocol, want_stream, upstream_stream, compat_profile.as_deref(),
         );
+        let relay_stream = !direct_stream
+            && entry_protocol != target_protocol
+            && want_stream
+            && upstream_stream
+            && compat_profile.is_none();
         let slot_guard = match state.manifest.provider(&provider_id) {
             Some(cfg) => match acquire_provider_slot(&state.slot_store, cfg, &provider_id).await {
                 Ok(guard) => guard,
@@ -618,7 +645,7 @@ pub async fn handle_proxy_request_with_context(
                         "failed", req_seq, state.server.id().as_str(), state.server.port(),
                         entry_protocol, &classified.primary_pool, project.as_deref(), color_key.as_deref(),
                         session_key.as_deref(), provider_id.as_str(), &effective_model, &dispatch.key_alias,
-                        direct_stream || want_stream, 429, started, None, Some(code),
+                        direct_stream || relay_stream || want_stream, 429, started, None, Some(code),
                     );
                     if has_remaining {
                         apply_recovery_directive(&state, &mut excluded_providers, Some(provider_id), None, session_key.as_deref());
@@ -638,10 +665,22 @@ pub async fn handle_proxy_request_with_context(
             entry_protocol, &classified.primary_pool, project.as_deref(), color_key.as_deref(),
             session_key.as_deref(),
             provider_id.as_str(), &effective_model, &dispatch.key_alias,
-            direct_stream || want_stream, 0, started, None, None,
+            direct_stream || relay_stream || want_stream, 0, started, None, None,
         );
         let attempt_res = if direct_stream {
             execute_streaming_attempt(dispatch.auth, wire_req).await
+        } else if relay_stream {
+            let model = requested_model.as_deref().unwrap_or(effective_model.as_str());
+            execute_streaming_attempt_with_translator(
+                dispatch.auth,
+                wire_req,
+                Box::new(ProtocolSseTranslator(StreamTranslator::new(
+                    target_protocol,
+                    entry_protocol,
+                    model,
+                ))),
+            )
+            .await
         } else {
             execute_attempt(dispatch.auth, wire_req).await
         };

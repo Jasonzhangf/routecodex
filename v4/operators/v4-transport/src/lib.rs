@@ -16,8 +16,9 @@ pub use http_client::{
 };
 pub use sse_fold::fold_sse_to_completion_json;
 pub use stream_client::{
-    execute_streaming_attempt, extract_terminal_sse_error, extract_usage_from_value,
-    is_deliverable_responses_added_item, is_deliverable_responses_item,
+    execute_streaming_attempt, execute_streaming_attempt_with_translator,
+    extract_terminal_sse_error, extract_usage_from_value, is_deliverable_responses_added_item,
+    is_deliverable_responses_item, SseLineTranslator,
 };
 pub use v4_ontology::sealed::DispatchAuth;
 pub use v4_ontology::states::{
@@ -678,5 +679,134 @@ mod tests {
                 total_tokens: Some(72),
             }
         );
+    }
+
+    fn mint_test_dispatch_auth(provider: &str, attempt: &str) -> DispatchAuth {
+        use v4_ontology::sealed::{issue_dispatch_auth, AttemptId, ProviderId, SealedState};
+        use v4_ontology::states::{
+            ActiveKeySlotEvent, ActiveKeySlotState, ACTIVE_KEY_SLOT_TRANSITIONS,
+        };
+        let (slot, _) = SealedState::<ActiveKeySlotState>::init()
+            .advance(ACTIVE_KEY_SLOT_TRANSITIONS, ActiveKeySlotEvent::Lease)
+            .expect("slot leased");
+        let pid = ProviderId::parse(provider).expect("pid");
+        let aid = AttemptId::parse(attempt).expect("aid");
+        issue_dispatch_auth(&slot, pid, aid).expect("auth issued")
+    }
+
+    #[tokio::test]
+    async fn sse_first_frame_timeout_triggers_pre_commit_before_total_timeout() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                let _ = sock.write_all(headers.as_bytes()).await;
+                let chunk = "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"thinking...\"}}]}\n\n";
+                let framed = format!("{:x}\r\n{chunk}\r\n", chunk.len());
+                let _ = sock.write_all(framed.as_bytes()).await;
+                let _ = sock.flush().await;
+                tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+            }
+        });
+
+        let auth = mint_test_dispatch_auth("slow_sse", "att-1");
+        let started = std::time::Instant::now();
+        let req = ProviderWireRequest {
+            base_url: format!("http://{addr}"),
+            path: "/v1/chat/completions".to_owned(),
+            api_key: String::new(),
+            auth_scheme: UpstreamAuthScheme::Bearer,
+            body: serde_json::json!({ "model": "m", "stream": true }),
+            timeout_ms: 2000,
+            sse_first_frame_timeout_ms: 100,
+            headers: Vec::new(),
+        };
+        let outcome = execute_streaming_attempt(auth, req).await;
+        let elapsed = started.elapsed();
+        assert!(elapsed < std::time::Duration::from_millis(1000), "elapsed={elapsed:?}");
+        match outcome {
+            ProviderAttemptOutcome::TransportError { message } => {
+                assert!(message.contains("UPSTREAM_SSE_FIRST_FRAME_TIMEOUT"), "msg={message}");
+            }
+            other => panic!("expected first-frame timeout error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn translated_streaming_forwards_incremental_chunks_and_finish() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        struct UpperTranslator(usize);
+        impl SseLineTranslator for UpperTranslator {
+            fn translate_line(&mut self, line: &str) -> Vec<Vec<u8>> {
+                if line.starts_with("data:") {
+                    self.0 += 1;
+                    vec![format!("TR#{}:{}", self.0, line).into_bytes()]
+                } else {
+                    Vec::new()
+                }
+            }
+            fn finish(&mut self) -> Vec<Vec<u8>> {
+                vec![format!("FIN:{}", self.0).into_bytes()]
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let body = concat!(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+                    "data: {\"choices\":[{\"delta\":{\"content\":\" there\"}}]}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.flush().await;
+            }
+        });
+
+        let auth = mint_test_dispatch_auth("tr_sse", "att-2");
+        let req = ProviderWireRequest {
+            base_url: format!("http://{addr}"),
+            path: "/v1/chat/completions".to_owned(),
+            api_key: String::new(),
+            auth_scheme: UpstreamAuthScheme::Bearer,
+            body: serde_json::json!({ "model": "m", "stream": true }),
+            timeout_ms: 2000,
+            sse_first_frame_timeout_ms: 1000,
+            headers: Vec::new(),
+        };
+        let outcome =
+            execute_streaming_attempt_with_translator(auth, req, Box::new(UpperTranslator(0)))
+                .await;
+        match outcome {
+            ProviderAttemptOutcome::StreamingSuccess { initial_chunks, mut rx, .. } => {
+                let mut all = String::new();
+                for c in initial_chunks {
+                    all.push_str(&String::from_utf8_lossy(&c));
+                }
+                while let Some(item) = rx.recv().await {
+                    let bytes = item.expect("chunk ok");
+                    all.push_str(&String::from_utf8_lossy(&bytes));
+                }
+                assert!(all.contains("TR#1:data:"), "all={all}");
+                assert!(all.contains("TR#2:data:"), "all={all}");
+                assert!(all.contains("FIN:3"), "all={all}");
+            }
+            other => panic!("expected StreamingSuccess, got {other:?}"),
+        }
     }
 }

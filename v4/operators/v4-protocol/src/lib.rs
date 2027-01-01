@@ -16,6 +16,7 @@ pub mod relay_codec;
 pub mod relay_emit;
 pub mod request_project;
 pub mod resp_norm;
+pub mod stream_translate;
 pub mod tool_harvest;
 
 pub use chat_settle::{
@@ -38,6 +39,7 @@ pub use request_project::{
     V4ProtocolProjectColdPolicy, DEFAULT_PROTOCOL_PROJECT_POLICY,
 };
 pub use resp_norm::normalize_upstream_response;
+pub use stream_translate::{CanonicalDelta, StreamTranslator};
 pub use tool_harvest::{
     v4_protocol_harvest_tools_circuit, HarvestDecision, ToolHarvestInput, ToolHarvestOutcome,
     V4ProtocolHarvestColdPolicy, DEFAULT_PROTOCOL_HARVEST_POLICY, TOOL_HARVEST_PLA,
