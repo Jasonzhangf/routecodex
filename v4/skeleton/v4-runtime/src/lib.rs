@@ -7,6 +7,7 @@ pub mod continuation_store;
 pub mod driver;
 pub mod images;
 pub mod server;
+pub mod slot_store;
 pub mod watch;
 pub mod watch_format;
 pub mod ws;

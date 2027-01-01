@@ -7,8 +7,8 @@
 use crate::manifest::ConfigError;
 use crate::schema::{
     effective_base_url, effective_protocol, extract_provider_meta, normalize_auth_entries,
-    resolve_member_ref, RawAuthEntry, RawProviderConfig, RawProviderInterface, RawRouteMember,
-    RawServerConfig,
+    resolve_member_ref, RawAuthEntry, RawConcurrencyConfig, RawProviderConfig,
+    RawProviderInterface, RawRouteMember, RawServerConfig,
 };
 use crate::synth_circuit::{
     v4_config_synthesize_default_pool_circuit, RoutePoolsFacts, DEFAULT_POOL_SYNTH_POLICY,
@@ -81,6 +81,41 @@ impl CompiledInterface {
     }
 }
 
+pub const DEFAULT_ACQUIRE_TIMEOUT_MS: u64 = 60_000;
+pub const DEFAULT_STALE_LEASE_MS: u64 = 300_000;
+
+/// Compiled provider concurrency admission and queue-wait policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledConcurrencyPolicy {
+    max_in_flight: Option<u32>,
+    acquire_timeout_ms: u64,
+    stale_lease_ms: u64,
+    wait_until_slot: bool,
+    backoff_ladder_ms: Vec<u64>,
+}
+
+impl CompiledConcurrencyPolicy {
+    pub fn max_in_flight(&self) -> Option<u32> {
+        self.max_in_flight
+    }
+
+    pub fn acquire_timeout_ms(&self) -> u64 {
+        self.acquire_timeout_ms
+    }
+
+    pub fn stale_lease_ms(&self) -> u64 {
+        self.stale_lease_ms
+    }
+
+    pub fn wait_until_slot(&self) -> bool {
+        self.wait_until_slot
+    }
+
+    pub fn backoff_ladder_ms(&self) -> &[u64] {
+        &self.backoff_ladder_ms
+    }
+}
+
 /// Compiled upstream provider definition with validated identity and static auth entries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledProvider {
@@ -94,6 +129,8 @@ pub struct CompiledProvider {
     capabilities: Vec<String>,
     headers: Vec<(String, String)>,
     timeout_ms: u64,
+    sse_first_frame_timeout_ms: u64,
+    concurrency: CompiledConcurrencyPolicy,
     upstream_stream_mode: UpstreamStreamMode,
     model_failover_models: Vec<String>,
     vision_models: BTreeSet<String>,
@@ -144,6 +181,14 @@ impl CompiledProvider {
 
     pub fn timeout_ms(&self) -> u64 {
         self.timeout_ms
+    }
+
+    pub fn sse_first_frame_timeout_ms(&self) -> u64 {
+        self.sse_first_frame_timeout_ms
+    }
+
+    pub fn concurrency(&self) -> &CompiledConcurrencyPolicy {
+        &self.concurrency
     }
 
     pub fn upstream_stream_mode(&self) -> UpstreamStreamMode {
@@ -314,6 +359,60 @@ fn compile_route_member(member: &RawRouteMember) -> Result<CompiledRouteMember, 
     })
 }
 
+fn compile_concurrency_policy(
+    provider_name: &str,
+    raw: Option<&RawConcurrencyConfig>,
+) -> Result<CompiledConcurrencyPolicy, ConfigError> {
+    let default_policy = CompiledConcurrencyPolicy {
+        max_in_flight: None,
+        acquire_timeout_ms: DEFAULT_ACQUIRE_TIMEOUT_MS,
+        stale_lease_ms: DEFAULT_STALE_LEASE_MS,
+        wait_until_slot: false,
+        backoff_ladder_ms: Vec::new(),
+    };
+    mux::mux_opt_lazy(
+        raw,
+        |cfg| {
+            let max_is_zero = cmp::eq(cfg.max_in_flight, Some(0));
+            let ladder_has_zero = cfg
+                .backoff_ladder_ms
+                .iter()
+                .fold(false, |acc, &ms| logic::or(acc, cmp::eq(ms, 0)));
+            let invalid = logic::or(max_is_zero, ladder_has_zero);
+            let raw_acquire = cfg.acquire_timeout_ms.unwrap_or(0);
+            let raw_stale = cfg.stale_lease_ms.unwrap_or(0);
+            let acquire_timeout_ms = mux::mux2(
+                cmp::gt(raw_acquire, 0),
+                raw_acquire,
+                DEFAULT_ACQUIRE_TIMEOUT_MS,
+            );
+            let stale_lease_ms = mux::mux2(
+                cmp::gt(raw_stale, 0),
+                raw_stale,
+                DEFAULT_STALE_LEASE_MS,
+            );
+            let compiled = CompiledConcurrencyPolicy {
+                max_in_flight: cfg.max_in_flight,
+                acquire_timeout_ms,
+                stale_lease_ms,
+                wait_until_slot: cfg.wait_until_slot.unwrap_or(false),
+                backoff_ladder_ms: cfg.backoff_ladder_ms.clone(),
+            };
+            mux::mux2_owned(
+                invalid,
+                Err(ConfigError::new(
+                    "CFG_INVALID_CONCURRENCY",
+                    format!(
+                        "provider `{provider_name}` concurrency requires positive maxInFlight and backoffLadderMs values"
+                    ),
+                )),
+                Ok(compiled),
+            )
+        },
+        || Ok(default_policy),
+    )
+}
+
 pub(crate) fn compile_provider(
     name: &str,
     raw: &RawProviderConfig,
@@ -379,6 +478,7 @@ pub(crate) fn compile_provider(
                 .collect()
         })
         .unwrap_or_default();
+    let concurrency = compile_concurrency_policy(name, raw.concurrency.as_ref())?;
     Ok(CompiledProvider {
         id,
         protocol,
@@ -390,6 +490,8 @@ pub(crate) fn compile_provider(
         capabilities: meta.capabilities,
         headers,
         timeout_ms: raw.timeout.unwrap_or(0),
+        sse_first_frame_timeout_ms: raw.sse_first_frame_timeout_ms.unwrap_or(0),
+        concurrency,
         upstream_stream_mode,
         model_failover_models,
         vision_models: meta.vision_models,

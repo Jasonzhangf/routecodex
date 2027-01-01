@@ -559,6 +559,7 @@ pub async fn run_server(
     let shared_manifest = Arc::new(manifest);
     let shared_health = Arc::new(HealthStore::new());
     let shared_cont = Arc::new(ContinuationStore::default());
+    let shared_slots = Arc::new(crate::slot_store::SlotStore::new());
 
     let mut tasks: Vec<JoinHandle<()>> = Vec::with_capacity(servers.len() * 2);
     for srv in servers {
@@ -567,6 +568,7 @@ pub async fn run_server(
             srv,
             shared_health.clone(),
             shared_cont.clone(),
+            shared_slots.clone(),
             effective_generation,
             effective_supervisor_pid,
         ));

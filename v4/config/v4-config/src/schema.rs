@@ -54,6 +54,20 @@ pub(crate) struct RawProviderV3Config {
     pub(crate) model_failover: Option<RawModelFailoverConfig>,
 }
 
+#[derive(Debug, Clone, Deserialize, Default)]
+pub(crate) struct RawConcurrencyConfig {
+    #[serde(alias = "maxInFlight", default)]
+    pub(crate) max_in_flight: Option<u32>,
+    #[serde(alias = "acquireTimeoutMs", default)]
+    pub(crate) acquire_timeout_ms: Option<u64>,
+    #[serde(alias = "staleLeaseMs", default)]
+    pub(crate) stale_lease_ms: Option<u64>,
+    #[serde(alias = "waitUntilSlot", default)]
+    pub(crate) wait_until_slot: Option<bool>,
+    #[serde(alias = "backoffLadderMs", default)]
+    pub(crate) backoff_ladder_ms: Vec<u64>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct RawProviderConfig {
     #[serde(alias = "type", default)]
@@ -78,6 +92,10 @@ pub(crate) struct RawProviderConfig {
     pub(crate) enabled: Option<bool>,
     #[serde(default)]
     pub(crate) timeout: Option<u64>,
+    #[serde(alias = "sseFirstFrameTimeoutMs", default)]
+    pub(crate) sse_first_frame_timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub(crate) concurrency: Option<RawConcurrencyConfig>,
     #[serde(default)]
     pub(crate) responses: Option<RawResponsesConfig>,
     #[serde(default)]
