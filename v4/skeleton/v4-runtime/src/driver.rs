@@ -45,7 +45,7 @@ use v4_transport::{
 use crate::access_log::{emit_access_log, sanitize_error_hint, AccessLogEntry};
 use crate::candidate_plan::{
     auth_scheme_for_protocol, classify_route, effective_residence_timeout_ms, expand_all_tiers,
-    extract_session_key, find_interface_override, has_remaining_after,
+    extract_session_key, find_interface_override, has_remaining_after, is_content_policy_403,
     is_direct_streaming_eligible, next_failover_model, ordered_pool_names,
     plan_attempt_candidates, provider_has_healthy_sibling_key, resolve_effective_target,
     should_stream_upstream, success_health_event,
@@ -631,6 +631,15 @@ pub async fn handle_proxy_request_with_session(
                         .and_then(|cfg| next_failover_model(cfg, &provider_id, &failed_models))
                     {
                         model_overrides.insert(provider_id, fallback_model.to_owned());
+                        exec_state = match retry_route(exec_state) {
+                            Ok(next) => next,
+                            Err(outcome) => return outcome,
+                        };
+                        continue;
+                    }
+                } else if is_content_policy_403(status, &body) {
+                    if has_remaining {
+                        apply_recovery_directive(&state, &mut excluded_providers, Some(provider_id), None, session_key.as_deref());
                         exec_state = match retry_route(exec_state) {
                             Ok(next) => next,
                             Err(outcome) => return outcome,

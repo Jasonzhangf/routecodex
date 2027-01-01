@@ -407,6 +407,23 @@ pub fn build_models_list_json(server: &CompiledServer) -> Value {
     })
 }
 
+const CONTENT_POLICY_MARKERS: &[&str] = &[
+    "content_policy_violation",
+    "content_filter",
+    "内容审计",
+    "命中风险规则",
+];
+
+/// Return true when an HTTP 403 body signals a request-content policy rejection
+/// (so callers should fail over to the next provider without cooling down keys).
+pub fn is_content_policy_403(status: u16, body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    let hit = any_match(CONTENT_POLICY_MARKERS, |marker| {
+        lower.contains(*marker)
+    });
+    logic::and(cmp::eq(status, 403), hit)
+}
+
 /// Check whether a provider health state permits dispatching new attempts.
 pub fn is_eligible_health(state: ProviderHealthState) -> bool {
     logic::or(
@@ -736,5 +753,19 @@ tiers = [[{ provider = "pk", model = "m1" }]]
         assert_eq!(select_server_for_port(&manifest, None).expect("en").len(), 1);
         assert_eq!(select_server_for_port(&manifest, Some(15102)).expect("off")[0].id().as_str(), "off");
         assert!(select_server_for_port(&manifest, Some(15999)).expect_err("miss").contains("CFG_PORT_NOT_FOUND"));
+    }
+
+    #[test]
+    fn content_policy_403_detector_distinguishes_audit_from_auth() {
+        assert!(is_content_policy_403(
+            403,
+            r#"{"error":{"type":"content_policy_violation","message":"blocked"}}"#
+        ));
+        assert!(is_content_policy_403(
+            403,
+            r#"{"error":{"message":"内容审计命中风险规则，请调整输入后重试"}}"#
+        ));
+        assert!(!is_content_policy_403(403, r#"{"error":{"message":"invalid api key"}}"#));
+        assert!(!is_content_policy_403(401, r#"{"error":{"type":"content_policy_violation"}}"#));
     }
 }
