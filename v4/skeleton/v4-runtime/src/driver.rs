@@ -48,7 +48,7 @@ use crate::candidate_plan::{
     auth_scheme_for_protocol, classify_route, effective_residence_timeout_ms, expand_all_tiers,
     extract_session_key, find_interface_override, has_remaining_after, is_content_policy_403,
     is_direct_streaming_eligible, next_failover_model, ordered_pool_names,
-    plan_attempt_candidates, provider_has_healthy_sibling_key, resolve_effective_target,
+    plan_attempt_candidates, provider_has_healthy_sibling_key, resolve_effective_target_for_entry,
     should_stream_upstream, success_health_event,
 };
 use crate::continuation_store::ContinuationStore;
@@ -393,8 +393,13 @@ fn prepare_provider_attempt(
         return Err((true, "PROVIDER_NOT_FOUND".to_owned()));
     };
     let (target_protocol, base_url, compat_profile, timeout_ms) =
-        resolve_effective_target(provider_cfg, iface_override, default_timeout_ms)
-            .map_err(|err| (true, err))?;
+        resolve_effective_target_for_entry(
+            provider_cfg,
+            iface_override,
+            entry_protocol,
+            default_timeout_ms,
+        )
+        .map_err(|err| (true, err))?;
     let upstream_stream =
         should_stream_upstream(provider_cfg.upstream_stream_mode(), want_stream, target_protocol);
     let api_key = resolve_provider_key(provider_cfg, key_alias).map_err(|err| (true, err))?;
@@ -438,6 +443,8 @@ fn log_event(
     port: u16,
     entry_protocol: WireProtocol,
     route_pool: &str,
+    project: Option<&str>,
+    color_key: Option<&str>,
     session_id: Option<&str>,
     provider_id: &str,
     model: &str,
@@ -456,6 +463,8 @@ fn log_event(
         entry_protocol: entry_protocol.as_str(),
         route_pool: Some(route_pool),
         endpoint: Some(endpoint_for_protocol(entry_protocol)),
+        project,
+        color_key,
         session_id,
         target_provider: provider_id,
         target_model: model,
@@ -472,14 +481,17 @@ fn log_event(
     });
 }
 
-/// Handle a proxy request with optional inbound session affinity header (`x-session-id`).
-pub async fn handle_proxy_request_with_session(
+/// Handle a proxy request with full console display context (`session_id`, `project`, `color_key`).
+#[allow(clippy::too_many_arguments)]
+pub async fn handle_proxy_request_with_context(
     state: Arc<AppState>,
     entry_protocol: WireProtocol,
     model_hint: Option<String>,
     req_body: Value,
     force_stream: Option<bool>,
     header_session_id: Option<String>,
+    project: Option<String>,
+    color_key: Option<String>,
 ) -> DriverOutcome {
     let started = Instant::now();
     let req_seq = next_req_seq();
@@ -588,7 +600,8 @@ pub async fn handle_proxy_request_with_session(
         );
         log_event(
             "route_selected", req_seq, state.server.id().as_str(), state.server.port(),
-            entry_protocol, &classified.primary_pool, session_key.as_deref(),
+            entry_protocol, &classified.primary_pool, project.as_deref(), color_key.as_deref(),
+            session_key.as_deref(),
             provider_id.as_str(), &effective_model, &dispatch.key_alias,
             direct_stream || want_stream, 0, started, None, None,
         );
@@ -608,6 +621,8 @@ pub async fn handle_proxy_request_with_session(
                 let srv_id = state.server.id().as_str().to_owned();
                 let srv_port = state.server.port();
                 let pool_owned = classified.primary_pool.clone();
+                let project_owned = project.clone();
+                let color_owned = color_key.clone();
                 let session_owned = session_key.clone();
                 let prov_owned = provider_id.as_str().to_owned();
                 let model_owned = effective_model.clone();
@@ -616,7 +631,8 @@ pub async fn handle_proxy_request_with_session(
                     let usage = usage_rx.await.unwrap_or_default();
                     log_event(
                         "completed", req_seq, &srv_id, srv_port,
-                        entry_protocol, &pool_owned, session_owned.as_deref(),
+                        entry_protocol, &pool_owned, project_owned.as_deref(), color_owned.as_deref(),
+                        session_owned.as_deref(),
                         &prov_owned, &model_owned, &key_owned,
                         true, status, started, Some(&usage), None,
                     );
@@ -627,7 +643,10 @@ pub async fn handle_proxy_request_with_session(
             }
             ProviderAttemptOutcome::BufferedSuccess { body, folded_from_sse, .. } => {
                 let usage = extract_usage_from_value(&body);
-                let is_incomplete = body.get("status").and_then(Value::as_str) == Some("incomplete");
+                let is_incomplete = matches!(
+                    body.get("status").and_then(Value::as_str),
+                    Some("incomplete" | "failed")
+                );
                 let model = requested_model.as_deref().unwrap_or(effective_model.as_str());
                 let pipe_outcome = if is_incomplete {
                     ResponsePipeOutcome::Empty502
@@ -647,7 +666,8 @@ pub async fn handle_proxy_request_with_session(
                         store_continuation_snapshot(&state, history_items, &outcome);
                         log_event(
                             "completed", req_seq, state.server.id().as_str(), state.server.port(),
-                            entry_protocol, &classified.primary_pool, session_key.as_deref(),
+                            entry_protocol, &classified.primary_pool, project.as_deref(), color_key.as_deref(),
+                            session_key.as_deref(),
                             provider_id.as_str(), &effective_model, &dispatch.key_alias,
                             want_stream, 200, started, Some(&usage), None,
                         );
@@ -678,7 +698,8 @@ pub async fn handle_proxy_request_with_session(
                         }
                         log_event(
                             "failed", req_seq, state.server.id().as_str(), state.server.port(),
-                            entry_protocol, &classified.primary_pool, session_key.as_deref(),
+                            entry_protocol, &classified.primary_pool, project.as_deref(), color_key.as_deref(),
+                            session_key.as_deref(),
                             provider_id.as_str(), &effective_model, &dispatch.key_alias,
                             want_stream, 502, started, None, Some("EMPTY_MODEL_RESPONSE"),
                         );
@@ -694,7 +715,8 @@ pub async fn handle_proxy_request_with_session(
                 let hint = sanitize_error_hint(&body);
                 log_event(
                     "failed", req_seq, state.server.id().as_str(), state.server.port(),
-                    entry_protocol, &classified.primary_pool, session_key.as_deref(),
+                    entry_protocol, &classified.primary_pool, project.as_deref(), color_key.as_deref(),
+                    session_key.as_deref(),
                     provider_id.as_str(), &effective_model, &dispatch.key_alias,
                     want_stream, status, started, None, Some(hint.as_str()),
                 );
@@ -747,7 +769,8 @@ pub async fn handle_proxy_request_with_session(
                 let hint = sanitize_error_hint(&message);
                 log_event(
                     "failed", req_seq, state.server.id().as_str(), state.server.port(),
-                    entry_protocol, &classified.primary_pool, session_key.as_deref(),
+                    entry_protocol, &classified.primary_pool, project.as_deref(), color_key.as_deref(),
+                    session_key.as_deref(),
                     provider_id.as_str(), &effective_model, &dispatch.key_alias,
                     want_stream, 502, started, None, Some(hint.as_str()),
                 );
@@ -764,6 +787,21 @@ pub async fn handle_proxy_request_with_session(
     }
 
     abort_outcome(exec_state, "ERR_MAX_ATTEMPTS_EXCEEDED".to_owned())
+}
+
+/// Handle a proxy request with optional inbound session affinity header (`x-session-id`).
+pub async fn handle_proxy_request_with_session(
+    state: Arc<AppState>,
+    entry_protocol: WireProtocol,
+    model_hint: Option<String>,
+    req_body: Value,
+    force_stream: Option<bool>,
+    header_session_id: Option<String>,
+) -> DriverOutcome {
+    handle_proxy_request_with_context(
+        state, entry_protocol, model_hint, req_body, force_stream, header_session_id, None, None,
+    )
+    .await
 }
 
 /// Handle a proxy request for any supported entry protocol via SESE circuits and FSM transitions.

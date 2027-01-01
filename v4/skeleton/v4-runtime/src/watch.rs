@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use crate::watch_format::{format_watch_line, should_use_color, stdout_is_tty};
+use crate::watch_format::{format_watch_line, is_console_color_enabled};
 
 /// Expand a leading `~/` prefix using `$HOME`.
 pub fn expand_home_path(raw: &str) -> PathBuf {
@@ -81,11 +81,17 @@ fn emit_line(line: &str, raw_json: bool, use_color: bool) {
 }
 
 /// Print the last `lines` lines of `<state_dir>/server.log`, and follow until Ctrl-C unless `no_wait`.
-pub fn run_watch(state_dir: &Path, lines: usize, no_wait: bool, raw_json: bool) -> ExitCode {
+pub fn run_watch(
+    state_dir: &Path,
+    lines: usize,
+    no_wait: bool,
+    raw_json: bool,
+    no_color: bool,
+) -> ExitCode {
     let log_path = state_dir.join("server.log");
-    let use_color = !raw_json && should_use_color(stdout_is_tty());
+    let use_color = !raw_json && is_console_color_enabled(no_color);
     if !raw_json {
-        println!("[RouteCodexV4] Watching daemon ({})", log_path.display());
+        println!("[RouteCodexV4] Watching daemon log={}", log_path.display());
     }
     match read_last_lines(&log_path, lines) {
         Ok(initial) => {

@@ -188,24 +188,70 @@ fn has_non_empty_str(obj: &Value, key: &str) -> bool {
         .is_some_and(|s| !s.is_empty())
 }
 
-/// Return true if a Responses API output item represents deliverable assistant output.
-pub fn is_deliverable_responses_item(item: &Value) -> bool {
+fn message_has_deliverable_content(item: &Value) -> bool {
+    item.get("content")
+        .and_then(Value::as_array)
+        .is_some_and(|parts| {
+            parts.iter().any(|p| {
+                has_non_empty_str(p, "text") || has_non_empty_str(p, "refusal")
+            })
+        })
+}
+
+fn check_responses_item(item: &Value, require_payload: bool) -> bool {
     match item.get("type").and_then(Value::as_str).unwrap_or("") {
-        "function_call"
-        | "custom_tool_call"
-        | "mcp_call"
-        | "web_search_call"
-        | "agent_message" => true,
-        "message" => item
-            .get("content")
-            .and_then(Value::as_array)
-            .is_some_and(|parts| {
-                parts.iter().any(|p| {
-                    has_non_empty_str(p, "text") || has_non_empty_str(p, "refusal")
-                })
-            }),
+        "function_call" => !require_payload || has_non_empty_str(item, "arguments"),
+        "custom_tool_call" => !require_payload || has_non_empty_str(item, "input"),
+        "mcp_call" | "web_search_call" | "agent_message" => !require_payload,
+        "message" => message_has_deliverable_content(item),
         _ => false,
     }
+}
+
+/// Return true if a Responses API output item represents deliverable assistant output.
+pub fn is_deliverable_responses_item(item: &Value) -> bool {
+    check_responses_item(item, false)
+}
+
+/// Return true if a Responses `output_item.added` item already carries deliverable payload
+/// (prevents committing on empty shells that may immediately emit `response.failed`).
+pub fn is_deliverable_responses_added_item(item: &Value) -> bool {
+    check_responses_item(item, true)
+}
+
+/// Extract a terminal SSE failure message from `response.failed` / `error` events.
+pub fn extract_terminal_sse_error(event_name: Option<&str>, chunk: &Value) -> Option<String> {
+    let ev = chunk
+        .get("type")
+        .and_then(Value::as_str)
+        .or(event_name)
+        .unwrap_or("");
+    let resp_failed = chunk
+        .get("response")
+        .and_then(|r| r.get("status"))
+        .and_then(Value::as_str)
+        == Some("failed");
+    if ev != "response.failed" && ev != "error" && !resp_failed {
+        return None;
+    }
+    let err_obj = chunk
+        .get("response")
+        .and_then(|r| r.get("error"))
+        .or_else(|| chunk.get("error"));
+    if let Some(obj) = err_obj.and_then(Value::as_object) {
+        let code = obj.get("code").and_then(Value::as_str).filter(|s| !s.trim().is_empty());
+        let msg = obj.get("message").and_then(Value::as_str).filter(|s| !s.trim().is_empty());
+        return match (code, msg) {
+            (Some(c), Some(m)) => Some(format!("code={c} message={m}")),
+            (None, Some(m)) => Some(m.to_owned()),
+            (Some(c), None) => Some(format!("code={c}")),
+            (None, None) => Some("UPSTREAM_SSE_FAILED".to_owned()),
+        };
+    }
+    if let Some(msg) = chunk.get("message").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+        return Some(msg.to_owned());
+    }
+    Some("UPSTREAM_SSE_FAILED".to_owned())
 }
 
 fn is_deliverable_responses_event(ev: &str, chunk: &Value) -> bool {
@@ -218,7 +264,10 @@ fn is_deliverable_responses_event(ev: &str, chunk: &Value) -> bool {
         "response.refusal.done" => has_non_empty_str(chunk, "refusal"),
         "response.function_call_arguments.done" => has_non_empty_str(chunk, "arguments"),
         "response.custom_tool_call_input.done" => has_non_empty_str(chunk, "input"),
-        "response.output_item.added" | "response.output_item.done" => chunk
+        "response.output_item.added" => chunk
+            .get("item")
+            .is_some_and(is_deliverable_responses_added_item),
+        "response.output_item.done" => chunk
             .get("item")
             .is_some_and(is_deliverable_responses_item),
         "response.completed" | "response.incomplete" => chunk
@@ -335,60 +384,75 @@ pub fn is_deliverable_sse_chunk(event_name: Option<&str>, chunk: &Value) -> bool
     }
 }
 
-fn observe_sse_line(
+#[derive(Debug, Default)]
+struct SsePreCommitScan {
+    deliverable: bool,
+    terminal_error: Option<String>,
+}
+
+fn observe_sse_line_scan(
     current_event: &mut Option<String>,
     usage_acc: Option<&mut StreamUsageAccumulator>,
     line: &str,
-) -> bool {
+) -> SsePreCommitScan {
     let trimmed = line.trim();
     if trimmed.is_empty() {
         *current_event = None;
-        return false;
+        return SsePreCommitScan::default();
     }
     if let Some(ev) = trimmed.strip_prefix("event:") {
         let name = ev.trim();
         if !name.is_empty() {
             *current_event = Some(name.to_owned());
         }
-        return false;
+        return SsePreCommitScan::default();
     }
     let Some(data) = trimmed.strip_prefix("data:") else {
-        return false;
+        return SsePreCommitScan::default();
     };
     let payload = data.trim();
     if payload.is_empty() || payload == "[DONE]" {
-        return false;
+        return SsePreCommitScan::default();
     }
     let Ok(chunk) = serde_json::from_str::<Value>(payload) else {
-        return false;
+        return SsePreCommitScan::default();
     };
     if let Some(acc) = usage_acc {
         acc.observe_value(&chunk);
     }
-    is_deliverable_sse_chunk(current_event.as_deref(), &chunk)
+    let terminal_error = extract_terminal_sse_error(current_event.as_deref(), &chunk);
+    let deliverable = is_deliverable_sse_chunk(current_event.as_deref(), &chunk);
+    SsePreCommitScan {
+        deliverable,
+        terminal_error,
+    }
 }
 
 /// Update SSE event tracking with one line and return true if it carries
 /// deliverable non-`[DONE]` JSON payload.
 pub fn detect_deliverable_sse_line(current_event: &mut Option<String>, line: &str) -> bool {
-    observe_sse_line(current_event, None, line)
+    observe_sse_line_scan(current_event, None, line).deliverable
 }
 
 fn scan_complete_sse_lines(
     pending: &mut Vec<u8>,
     current_event: &mut Option<String>,
     usage_acc: &mut StreamUsageAccumulator,
-) -> bool {
-    let mut found = false;
+) -> SsePreCommitScan {
+    let mut out = SsePreCommitScan::default();
     while let Some(pos) = pending.iter().position(|&b| b == b'\n') {
         let line_bytes: Vec<u8> = pending.drain(..=pos).collect();
         if let Ok(text) = std::str::from_utf8(&line_bytes) {
-            if observe_sse_line(current_event, Some(usage_acc), text) {
-                found = true;
+            let line_scan = observe_sse_line_scan(current_event, Some(usage_acc), text);
+            if line_scan.deliverable {
+                out.deliverable = true;
+            }
+            if out.terminal_error.is_none() && line_scan.terminal_error.is_some() {
+                out.terminal_error = line_scan.terminal_error;
             }
         }
     }
-    found
+    out
 }
 
 fn transport_fail(
@@ -491,7 +555,17 @@ pub async fn execute_streaming_attempt(
         };
         pending.extend_from_slice(&piece);
         initial_chunks.push(piece);
-        if scan_complete_sse_lines(&mut pending, &mut current_event, &mut usage_acc) {
+        let scan = scan_complete_sse_lines(&mut pending, &mut current_event, &mut usage_acc);
+        if let Some(err_msg) = scan.terminal_error {
+            if let Ok(s_http) = advance_attempt(state, ProviderAttemptEvent::ReceiveHttpError) {
+                release_attempt(s_http);
+            }
+            return ProviderAttemptOutcome::UpstreamHttpError {
+                status: 502,
+                body: err_msg,
+            };
+        }
+        if scan.deliverable {
             let state_ok = match advance_attempt(state, ProviderAttemptEvent::ReceiveSuccess) {
                 Ok(next) => next,
                 Err(msg) => return ProviderAttemptOutcome::TransportError { message: msg },
@@ -522,7 +596,7 @@ pub async fn execute_streaming_attempt(
                 }
                 if !pending.is_empty() {
                     if let Ok(tail) = std::str::from_utf8(&pending) {
-                        let _ = observe_sse_line(&mut current_event, Some(&mut usage_acc), tail);
+                        let _ = observe_sse_line_scan(&mut current_event, Some(&mut usage_acc), tail);
                     }
                 }
                 let _ = usage_tx.send(usage_acc.finish());
@@ -534,6 +608,21 @@ pub async fn execute_streaming_attempt(
                 rx,
                 usage_rx,
             };
+        }
+    }
+
+    if !pending.is_empty() {
+        if let Ok(tail) = std::str::from_utf8(&pending) {
+            let tail_scan = observe_sse_line_scan(&mut current_event, Some(&mut usage_acc), tail);
+            if let Some(err_msg) = tail_scan.terminal_error {
+                if let Ok(s_http) = advance_attempt(state, ProviderAttemptEvent::ReceiveHttpError) {
+                    release_attempt(s_http);
+                }
+                return ProviderAttemptOutcome::UpstreamHttpError {
+                    status: 502,
+                    body: err_msg,
+                };
+            }
         }
     }
 

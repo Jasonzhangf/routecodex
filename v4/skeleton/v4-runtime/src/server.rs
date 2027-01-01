@@ -24,7 +24,7 @@ use v4_router::HealthStore;
 
 use crate::candidate_plan::{build_models_list_json, select_server_for_port};
 use crate::continuation_store::ContinuationStore;
-use crate::driver::{handle_proxy_request_with_session, AppState, DriverOutcome};
+use crate::driver::{handle_proxy_request_with_context, AppState, DriverOutcome};
 use crate::images::handle_images_generations;
 use crate::ws::get_responses_ws;
 
@@ -90,17 +90,139 @@ async fn trigger_transport_abort(state: &AppState, peer: SocketAddr, reason: &st
     }
 }
 
-fn extract_session_header(headers: &HeaderMap) -> Option<String> {
-    ["x-session-id", "session_id", "x-conversation-id"]
-        .into_iter()
-        .find_map(|name| {
-            headers
-                .get(name)
-                .and_then(|v| v.to_str().ok())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        })
+struct ConsoleRequestMeta {
+    session_id: Option<String>,
+    project: Option<String>,
+    color_key: Option<String>,
+}
+
+fn first_header(headers: &HeaderMap, names: &[&str]) -> Option<String> {
+    names.iter().find_map(|name| {
+        headers
+            .get(*name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    })
+}
+
+fn extract_cwd_from_text(text: &str) -> Option<String> {
+    for marker in ["Current workspace: ", "Working directory: "] {
+        if let Some(idx) = text.find(marker) {
+            let tail = text[idx + marker.len()..].trim_start();
+            if let Some(after_q) = tail.strip_prefix('"') {
+                if let Some(end) = after_q.find('"') {
+                    let cwd = after_q[..end].trim();
+                    if !cwd.is_empty() {
+                        return Some(cwd.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    let start = text.find("<cwd>")? + "<cwd>".len();
+    let tail = &text[start..];
+    let end = tail.find("</cwd>")?;
+    let cwd = tail[..end].trim();
+    (!cwd.is_empty()).then(|| cwd.to_owned())
+}
+
+fn extract_body_workdir(req_body: &Value) -> Option<String> {
+    if let Some(instr) = req_body.get("instructions").and_then(Value::as_str) {
+        if let Some(cwd) = extract_cwd_from_text(instr) {
+            return Some(cwd);
+        }
+    }
+    for key in ["messages", "input"] {
+        let Some(arr) = req_body.get(key).and_then(Value::as_array) else {
+            continue;
+        };
+        for item in arr {
+            let role = item.get("role").and_then(Value::as_str).unwrap_or("");
+            if !role.is_empty()
+                && !role.eq_ignore_ascii_case("system")
+                && !role.eq_ignore_ascii_case("developer")
+            {
+                continue;
+            }
+            let text = match item.get("content") {
+                Some(Value::String(s)) => s.clone(),
+                Some(Value::Array(parts)) => parts
+                    .iter()
+                    .filter_map(|p| p.get("text").and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                _ => continue,
+            };
+            if let Some(cwd) = extract_cwd_from_text(&text) {
+                return Some(cwd);
+            }
+        }
+    }
+    None
+}
+
+fn project_basename(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let name = std::path::Path::new(trimmed)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .or_else(|| trimmed.rsplit(['/', '\\']).find(|s| !s.trim().is_empty()))?;
+    let cleaned = name.trim();
+    (!cleaned.is_empty()).then(|| cleaned.to_owned())
+}
+
+fn extract_console_meta(headers: &HeaderMap, req_body: &Value) -> ConsoleRequestMeta {
+    let session_id = first_header(
+        headers,
+        &[
+            "session-id",
+            "session_id",
+            "x-session-id",
+            "x-routecodex-session-id",
+            "x-rcc-session-id",
+            "thread-id",
+            "thread_id",
+            "conversation-id",
+            "conversation_id",
+            "x-conversation-id",
+            "x-routecodex-conversation-id",
+        ],
+    );
+    let project = first_header(
+        headers,
+        &["x-routecodex-workdir", "x-rcc-workdir", "x-workdir"],
+    )
+    .or_else(|| extract_body_workdir(req_body))
+    .and_then(|raw| project_basename(&raw));
+
+    let ua = first_header(headers, &["user-agent", "originator"])
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let client = if ua.contains("codex") {
+        Some("codex")
+    } else if ua.contains("claude") {
+        Some("claude")
+    } else {
+        None
+    };
+
+    let color_key = session_id.clone().or_else(|| match (client, project.as_deref()) {
+        (Some(c), Some(p)) => Some(format!("rcc-session:{c}:{p}")),
+        (Some(c), None) => Some(format!("rcc-session:{c}")),
+        (None, Some(p)) => Some(format!("rcc-session:{p}")),
+        (None, None) => None,
+    });
+
+    ConsoleRequestMeta {
+        session_id,
+        project,
+        color_key,
+    }
 }
 
 fn sse_response_headers(resp: &mut Response) {
@@ -110,6 +232,10 @@ fn sse_response_headers(resp: &mut Response) {
         HeaderValue::from_static("text/event-stream"),
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    headers.insert(
+        header::HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
 }
 
 async fn dispatch_http_proxy(
@@ -121,14 +247,16 @@ async fn dispatch_http_proxy(
     req_body: Value,
     force_stream: Option<bool>,
 ) -> Response {
-    let session_id = extract_session_header(headers);
-    match handle_proxy_request_with_session(
+    let meta = extract_console_meta(headers, &req_body);
+    match handle_proxy_request_with_context(
         state.clone(),
         entry_protocol,
         model_hint,
         req_body,
         force_stream,
-        session_id,
+        meta.session_id,
+        meta.project,
+        meta.color_key,
     )
     .await
     {
@@ -269,12 +397,16 @@ async fn write_all_raw(writer: &OwnedWriteHalf, data: &[u8]) -> std::io::Result<
     Ok(())
 }
 
-async fn pump_one_way(reader: OwnedReadHalf, writer: OwnedWriteHalf) -> std::io::Result<()> {
+async fn pump_one_way(reader: OwnedReadHalf, mut writer: OwnedWriteHalf) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
     let mut buf = vec![0u8; 16 * 1024];
     loop {
         reader.readable().await?;
         match reader.try_read(&mut buf) {
-            Ok(0) => return Ok(()),
+            Ok(0) => {
+                let _ = writer.shutdown().await;
+                return Ok(());
+            }
             Ok(n) => write_all_raw(&writer, &buf[..n]).await?,
             Err(err) if err.kind() == ErrorKind::WouldBlock => continue,
             Err(err) => return Err(err),
@@ -302,17 +434,28 @@ async fn relay_connection(client: TcpStream, inner_addr: SocketAddr, state: Arc<
     let (inner_r, inner_w) = inner.into_split();
     let mut c2i = tokio::spawn(pump_one_way(client_r, inner_w));
     let mut i2c = tokio::spawn(pump_one_way(inner_r, client_w));
+    let mut c2i_done = false;
 
-    tokio::select! {
-        _ = notify.notified() => {
-            c2i.abort();
-            i2c.abort();
-        }
-        _ = &mut c2i => {
-            i2c.abort();
-        }
-        _ = &mut i2c => {
-            c2i.abort();
+    loop {
+        tokio::select! {
+            _ = notify.notified() => {
+                c2i.abort();
+                i2c.abort();
+                break;
+            }
+            _ = &mut i2c => {
+                if !c2i_done {
+                    c2i.abort();
+                }
+                break;
+            }
+            c2i_res = &mut c2i, if !c2i_done => {
+                c2i_done = true;
+                if !matches!(c2i_res, Ok(Ok(()))) {
+                    i2c.abort();
+                    break;
+                }
+            }
         }
     }
 }

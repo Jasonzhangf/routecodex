@@ -539,13 +539,11 @@ pub fn find_interface_override<'a>(
     .and_then(|ec| ec.interface.as_deref())
 }
 
-/// Resolve effective `(target_protocol, base_url, compat_profile, timeout_ms)` with interface override.
-pub fn resolve_effective_target(
+fn compile_target_from_iface(
     provider_cfg: &CompiledProvider,
-    iface_name: Option<&str>,
+    iface: Option<&CompiledInterface>,
     default_timeout_ms: u64,
 ) -> Result<(WireProtocol, String, Option<String>, u64), String> {
-    let iface = iface_name.and_then(|name| provider_cfg.interface(name));
     let proto_label = iface.map_or(provider_cfg.protocol().as_str(), |i| {
         i.protocol().as_str()
     });
@@ -560,6 +558,37 @@ pub fn resolve_effective_target(
     let timeout_ms = mux::mux2(cmp::gt(raw_timeout, 0), raw_timeout, default_timeout_ms);
     let target_protocol = WireProtocol::from_label(proto_label).map_err(str::to_owned)?;
     Ok((target_protocol, base_url, compat, timeout_ms))
+}
+
+/// Resolve effective `(target_protocol, base_url, compat_profile, timeout_ms)` with
+/// explicit interface override or automatic matching against `entry_protocol`.
+pub fn resolve_effective_target_for_entry(
+    provider_cfg: &CompiledProvider,
+    iface_name: Option<&str>,
+    entry_protocol: WireProtocol,
+    default_timeout_ms: u64,
+) -> Result<(WireProtocol, String, Option<String>, u64), String> {
+    let iface = iface_name
+        .and_then(|name| provider_cfg.interface(name))
+        .or_else(|| {
+            find_first(provider_cfg.interfaces().values(), |cand| {
+                cmp::eq(cand.protocol().as_str(), entry_protocol.as_str())
+            })
+        });
+    compile_target_from_iface(provider_cfg, iface, default_timeout_ms)
+}
+
+/// Resolve effective `(target_protocol, base_url, compat_profile, timeout_ms)` with interface override.
+pub fn resolve_effective_target(
+    provider_cfg: &CompiledProvider,
+    iface_name: Option<&str>,
+    default_timeout_ms: u64,
+) -> Result<(WireProtocol, String, Option<String>, u64), String> {
+    compile_target_from_iface(
+        provider_cfg,
+        iface_name.and_then(|name| provider_cfg.interface(name)),
+        default_timeout_ms,
+    )
 }
 
 /// Pick the FSM success event matching the provider's current health state.
@@ -767,5 +796,54 @@ tiers = [[{ provider = "pk", model = "m1" }]]
         ));
         assert!(!is_content_policy_403(403, r#"{"error":{"message":"invalid api key"}}"#));
         assert!(!is_content_policy_403(401, r#"{"error":{"type":"content_policy_violation"}}"#));
+    }
+
+    #[test]
+    fn multi_interface_provider_matches_entry_protocol_automatically() {
+        let toml = r#"
+version = 2
+[providers.multi]
+default_model = "m1"
+[providers.multi.interfaces.anthropic]
+type = "anthropic"
+base_url = "https://example.invalid/ant"
+[providers.multi.interfaces.openai]
+type = "openai_chat"
+base_url = "https://example.invalid/chat/v1"
+[providers.multi.interfaces.responses]
+type = "responses"
+base_url = "https://example.invalid/resp/v1"
+[providers.multi.auth]
+type = "api_key"
+api_key = "sk-m"
+[servers.s1]
+enabled = true
+bind = "127.0.0.1"
+port = 15201
+endpoints = ["openai-chat", "openai-responses", "anthropic-messages"]
+[servers.s1.routes.default]
+tiers = [[{ provider = "multi", model = "m1" }]]
+"#;
+        let manifest = compile_manifest(toml);
+        let pid = ProviderId::parse("multi").expect("pid");
+        let prov = manifest.provider(&pid).expect("provider");
+
+        let (pr, ur, _, _) = resolve_effective_target_for_entry(
+            prov, None, WireProtocol::OpenAiResponses, 10_000,
+        )
+        .expect("responses iface");
+        assert_eq!((pr, ur.as_str()), (WireProtocol::OpenAiResponses, "https://example.invalid/resp/v1"));
+
+        let (pa, ua, _, _) = resolve_effective_target_for_entry(
+            prov, None, WireProtocol::AnthropicMessages, 10_000,
+        )
+        .expect("anthropic iface");
+        assert_eq!((pa, ua.as_str()), (WireProtocol::AnthropicMessages, "https://example.invalid/ant"));
+
+        let (pc, uc, _, _) = resolve_effective_target_for_entry(
+            prov, None, WireProtocol::OpenAiChat, 10_000,
+        )
+        .expect("chat iface");
+        assert_eq!((pc, uc.as_str()), (WireProtocol::OpenAiChat, "https://example.invalid/chat/v1"));
     }
 }
