@@ -88,6 +88,7 @@ pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
     ChipRegistryRow::new("routecodex.v4.protocol.project_request", "L1", "V4ProtocolProjectColdPolicy", "request-project-input", "request-project-output", "Pure", "v4-protocol", ""),
     ChipRegistryRow::new("routecodex.v4.protocol.harvest_tools", "L1", "V4ProtocolHarvestColdPolicy", "tool-harvest-input", "tool-harvest-output", "Pure", "v4-protocol", ""),
     ChipRegistryRow::new("routecodex.v4.compat.apply", "L1", "V4CompatApplyColdPolicy", "compat-apply-input", "compat-apply-output", "Pure", "v4-compat", ""),
+    ChipRegistryRow::new("routecodex.v4.lifecycle.step", "L1", "V4LifecycleStepColdPolicy", "lifecycle-step-input", "lifecycle-step-output", "Pure", "v4-lifecycle", ""),
 ];
 
 // @table:decisions id=v4.decisions.ontology_non_empty object=ConfigManifest
@@ -250,12 +251,12 @@ mod tests {
             .expect("verify circuit passes");
         assert_eq!(summary["status"], "ok");
         assert_eq!(summary["object_count"], 10);
-        assert_eq!(summary["chip_count"], 11);
+        assert_eq!(summary["chip_count"], 12);
         assert_eq!(summary["relation_count"], RELATIONS.len());
 
         let inspected = inspect_ontology_json();
         assert_eq!(inspected["object_count"], 10);
-        assert_eq!(inspected["chip_count"], 11);
+        assert_eq!(inspected["chip_count"], 12);
     }
 
     #[test]
@@ -266,7 +267,7 @@ mod tests {
                 OntologyVerifyInput {
                     object_count: 0,
                     relation_count: 13,
-                    chip_count: 11,
+                    chip_count: 12,
                 },
             )
             .expect_err("zero object count must fail closed");

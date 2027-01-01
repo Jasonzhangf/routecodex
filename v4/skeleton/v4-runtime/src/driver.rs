@@ -43,14 +43,18 @@ pub struct AppState {
     pub manifest: Arc<ConfigManifest>,
     pub health_store: Arc<HealthStore>,
     pub abort_map: Arc<Mutex<HashMap<SocketAddr, Arc<Notify>>>>,
+    pub generation: u64,
+    pub supervisor_pid: u32,
 }
 
 impl AppState {
-    pub fn new(manifest: ConfigManifest) -> Self {
+    pub fn new(manifest: ConfigManifest, generation: u64, supervisor_pid: u32) -> Self {
         Self {
             manifest: Arc::new(manifest),
             health_store: Arc::new(HealthStore::new()),
             abort_map: Arc::new(Mutex::new(HashMap::new())),
+            generation,
+            supervisor_pid,
         }
     }
 }

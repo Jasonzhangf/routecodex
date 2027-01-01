@@ -1629,6 +1629,13 @@ dependencies = [
 name = "v4-lifecycle"
 version = "0.1.0"
 dependencies = [
+ "appsdk-chip-compiler",
+ "libc",
+ "pipeline_runtime",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
  "v4-ontology",
 ]
 
@@ -1675,6 +1682,7 @@ dependencies = [
  "v4-compat",
  "v4-config",
  "v4-error",
+ "v4-lifecycle",
  "v4-ontology",
  "v4-protocol",
  "v4-router",
