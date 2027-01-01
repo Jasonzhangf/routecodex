@@ -2,6 +2,7 @@
 //! RouteCodex V4 runtime composition root.
 
 pub mod candidate_plan;
+pub mod continuation_store;
 pub mod driver;
 pub mod server;
 pub mod ws;

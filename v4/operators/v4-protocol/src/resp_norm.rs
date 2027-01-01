@@ -1,7 +1,9 @@
 // @chip:circuit-pure
-//! Upstream response canonicalization into OpenAI Chat completion JSON.
+//! Upstream response canonicalization into OpenAI Chat completion JSON with
+//! reasoning/thinking, refusal, content_filter, and multi-part fidelity.
 
-use crate::chat_settle::insert_if_present;
+use crate::chat_settle::{insert_if_present, is_non_empty_str};
+use crate::content_parts::is_thought_or_reasoning_part;
 use crate::proto_tables::{json_str_or_empty, WireProtocol};
 use pipeline_runtime::operators::{cmp, logic, lut, mux};
 use serde_json::{json, Map, Value};
@@ -18,13 +20,33 @@ const RESPONSE_NORMALIZERS: &[(WireProtocol, RespNormalizerFn)] = &[
 const ANTHROPIC_STOP_MAP: &[(&str, &str)] = &[
     ("tool_use", "tool_calls"),
     ("end_turn", "stop"),
+    ("stop_sequence", "stop"),
     ("max_tokens", "length"),
+    ("refusal", "content_filter"),
+    ("content_filter", "content_filter"),
 ];
 
 const GEMINI_FINISH_MAP: &[(&str, &str)] = &[
     ("STOP", "stop"),
     ("MAX_TOKENS", "length"),
+    ("SAFETY", "content_filter"),
+    ("RECITATION", "content_filter"),
+    ("BLOCKLIST", "content_filter"),
+    ("PROHIBITED_CONTENT", "content_filter"),
+    ("SPII", "content_filter"),
+    ("CONTENT_FILTER", "content_filter"),
 ];
+
+struct CanonicalRespFields {
+    id: String,
+    model: String,
+    text: String,
+    reasoning: String,
+    refusal: String,
+    tool_calls: Vec<Value>,
+    finish_reason: &'static str,
+    usage: Option<Value>,
+}
 
 fn make_tool_call(id: String, name: String, arguments: String) -> Value {
     json!({
@@ -40,35 +62,40 @@ fn map_stop_reason(table: &'static [(&'static str, &'static str)], raw: &str) ->
         .unwrap_or("stop")
 }
 
-fn build_canonical_chat(
-    id: &str,
-    model: &str,
-    text: String,
-    tool_calls: Vec<Value>,
-    finish_reason: &str,
-    usage: Option<Value>,
-) -> Value {
+fn build_canonical_chat(f: CanonicalRespFields) -> Value {
     let mut msg = Map::new();
     msg.insert("role".to_owned(), json!("assistant"));
-    let null_content = logic::and(text.is_empty(), cmp::gt(tool_calls.len(), 0));
+    let has_tools = cmp::gt(f.tool_calls.len(), 0);
+    let has_refusal = is_non_empty_str(&f.refusal);
+    let null_content = logic::and(f.text.is_empty(), logic::or(has_tools, has_refusal));
     msg.insert(
         "content".to_owned(),
-        mux::mux2_owned(null_content, Value::Null, Value::String(text)),
+        mux::mux2_owned(null_content, Value::Null, Value::String(f.text)),
+    );
+    insert_if_present(
+        &mut msg,
+        "reasoning_content",
+        mux::gate_opt(is_non_empty_str(&f.reasoning), Value::String(f.reasoning)),
+    );
+    insert_if_present(
+        &mut msg,
+        "refusal",
+        mux::gate_opt(has_refusal, Value::String(f.refusal)),
     );
     insert_if_present(
         &mut msg,
         "tool_calls",
-        mux::gate_opt(cmp::gt(tool_calls.len(), 0), Value::Array(tool_calls)),
+        mux::gate_opt(has_tools, Value::Array(f.tool_calls)),
     );
     let mut out = Map::new();
-    out.insert("id".to_owned(), json!(id));
+    out.insert("id".to_owned(), json!(f.id));
     out.insert("object".to_owned(), json!("chat.completion"));
-    out.insert("model".to_owned(), json!(model));
+    out.insert("model".to_owned(), json!(f.model));
     out.insert(
         "choices".to_owned(),
-        json!([{ "index": 0, "message": Value::Object(msg), "finish_reason": finish_reason }]),
+        json!([{ "index": 0, "message": Value::Object(msg), "finish_reason": f.finish_reason }]),
     );
-    insert_if_present(&mut out, "usage", usage);
+    insert_if_present(&mut out, "usage", f.usage);
     Value::Object(out)
 }
 
@@ -76,92 +103,235 @@ fn norm_resp_chat(body: Value) -> Value {
     body
 }
 
-fn norm_resp_responses(body: Value) -> Value {
-    let id = body.get("id").and_then(Value::as_str).unwrap_or("resp_v4");
-    let model = body.get("model").and_then(Value::as_str).unwrap_or("");
-    let output = body.get("output").and_then(Value::as_array);
-    let text = output
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| item.get("content").and_then(Value::as_array))
-                .flat_map(|parts| parts.iter())
-                .filter_map(|p| p.get("text").and_then(Value::as_str))
+fn collect_responses_reasoning(item: &Value) -> String {
+    let from_summary = item
+        .get("summary")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|s| s.get("text").and_then(Value::as_str))
                 .collect::<Vec<&str>>()
                 .join("")
         })
         .unwrap_or_default();
-    let tool_calls = output
-        .map(|items| {
-            items
-                .iter()
-                .filter(|item| {
-                    cmp::eq(item.get("type").and_then(Value::as_str), Some("function_call"))
-                })
-                .map(|fc| {
-                    let call_id = fc
-                        .get("call_id")
-                        .or_else(|| fc.get("id"))
+    let from_content = item
+        .get("content")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|s| {
+                    s.get("text")
+                        .or_else(|| s.get("thinking"))
                         .and_then(Value::as_str)
-                        .unwrap_or("call_0")
-                        .to_owned();
-                    let args = fc
-                        .get("arguments")
-                        .and_then(Value::as_str)
-                        .unwrap_or("{}")
-                        .to_owned();
-                    make_tool_call(call_id, json_str_or_empty(fc, "name"), args)
                 })
-                .collect::<Vec<Value>>()
+                .collect::<Vec<&str>>()
+                .join("")
         })
         .unwrap_or_default();
-    let finish = mux::mux2(cmp::gt(tool_calls.len(), 0), "tool_calls", "stop");
-    build_canonical_chat(id, model, text, tool_calls, finish, body.get("usage").cloned())
+    let from_direct = item
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    format!("{from_summary}{from_content}{from_direct}")
+}
+
+fn norm_resp_responses(body: Value) -> Value {
+    let id = body
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("resp_v4")
+        .to_owned();
+    let model = body
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let output = body.get("output").and_then(Value::as_array);
+    let (texts, reasonings, refusals, tool_calls) = output
+        .map(|items| {
+            items.iter().fold(
+                (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+                |(mut txts, mut rsns, mut refs, mut calls), item| {
+                    let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
+                    let _ = mux::gate_opt(cmp::eq(item_type, "reasoning"), ()).map(|_| {
+                        let chunk = collect_responses_reasoning(item);
+                        let _ = mux::gate_opt(is_non_empty_str(&chunk), ()).map(|_| rsns.push(chunk));
+                    });
+                    let _ = mux::gate_opt(cmp::eq(item_type, "function_call"), ()).map(|_| {
+                        let call_id = item
+                            .get("call_id")
+                            .or_else(|| item.get("id"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("call_0")
+                            .to_owned();
+                        let args = item
+                            .get("arguments")
+                            .and_then(Value::as_str)
+                            .unwrap_or("{}")
+                            .to_owned();
+                        calls.push(make_tool_call(call_id, json_str_or_empty(item, "name"), args));
+                    });
+                    let _ = mux::gate_opt(cmp::ne(item_type, "reasoning"), ())
+                        .and_then(|_| item.get("content").and_then(Value::as_array))
+                        .map(|parts| {
+                            parts.iter().for_each(|p| {
+                                let pk = p.get("type").and_then(Value::as_str).unwrap_or("");
+                                let is_thought = is_thought_or_reasoning_part(p);
+                                let is_refusal = cmp::eq(pk, "refusal");
+                                let _ = mux::gate_opt(is_thought, ())
+                                    .and_then(|_| p.get("thinking").or_else(|| p.get("text")).and_then(Value::as_str))
+                                    .map(|s| rsns.push(s.to_owned()));
+                                let _ = mux::gate_opt(is_refusal, ())
+                                    .and_then(|_| p.get("refusal").or_else(|| p.get("text")).and_then(Value::as_str))
+                                    .map(|s| refs.push(s.to_owned()));
+                                let _ = mux::gate_opt(logic::not(logic::or(is_thought, is_refusal)), ())
+                                    .and_then(|_| p.get("text").and_then(Value::as_str))
+                                    .map(|s| txts.push(s.to_owned()));
+                            });
+                        });
+                    (txts, rsns, refs, calls)
+                },
+            )
+        })
+        .unwrap_or_default();
+    let inc_reason = body
+        .get("incomplete_details")
+        .and_then(|d| d.get("reason"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let is_cf = cmp::eq(inc_reason, "content_filter");
+    let is_len = cmp::eq(inc_reason, "max_output_tokens");
+    let has_tools = cmp::gt(tool_calls.len(), 0);
+    let finish = mux::mux2(
+        is_cf,
+        "content_filter",
+        mux::mux2(has_tools, "tool_calls", mux::mux2(is_len, "length", "stop")),
+    );
+    build_canonical_chat(CanonicalRespFields {
+        id,
+        model,
+        text: texts.join(""),
+        reasoning: reasonings.join(""),
+        refusal: refusals.join(""),
+        tool_calls,
+        finish_reason: finish,
+        usage: body.get("usage").cloned(),
+    })
 }
 
 fn norm_resp_anthropic(body: Value) -> Value {
-    let id = body.get("id").and_then(Value::as_str).unwrap_or("msg_v4");
-    let model = body.get("model").and_then(Value::as_str).unwrap_or("");
+    let id = body
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("msg_v4")
+        .to_owned();
+    let model = body
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
     let blocks = body.get("content").and_then(Value::as_array);
-    let (text_parts, tool_calls) = blocks
+    let (texts, reasonings, tool_calls) = blocks
         .map(|arr| {
-            arr.iter().fold((Vec::new(), Vec::new()), |(mut texts, mut calls), b| {
-                let kind = b.get("type").and_then(Value::as_str).unwrap_or("");
-                let _ = mux::gate_opt(cmp::eq(kind, "text"), ())
-                    .and_then(|_| b.get("text").and_then(Value::as_str))
-                    .map(|t| texts.push(t));
-                let _ = mux::gate_opt(cmp::eq(kind, "tool_use"), ()).map(|_| {
-                    let args = b.get("input").cloned().unwrap_or_else(|| json!({})).to_string();
-                    calls.push(make_tool_call(json_str_or_empty(b, "id"), json_str_or_empty(b, "name"), args));
-                });
-                (texts, calls)
-            })
+            arr.iter().fold(
+                (Vec::new(), Vec::new(), Vec::new()),
+                |(mut txts, mut rsns, mut calls), b| {
+                    let kind = b.get("type").and_then(Value::as_str).unwrap_or("");
+                    let _ = mux::gate_opt(cmp::eq(kind, "text"), ())
+                        .and_then(|_| b.get("text").and_then(Value::as_str))
+                        .map(|t| txts.push(t));
+                    let _ = mux::gate_opt(cmp::eq(kind, "thinking"), ())
+                        .and_then(|_| b.get("thinking").or_else(|| b.get("text")).and_then(Value::as_str))
+                        .map(|t| rsns.push(t));
+                    let _ = mux::gate_opt(cmp::eq(kind, "tool_use"), ()).map(|_| {
+                        let args = b.get("input").cloned().unwrap_or_else(|| json!({})).to_string();
+                        calls.push(make_tool_call(
+                            json_str_or_empty(b, "id"),
+                            json_str_or_empty(b, "name"),
+                            args,
+                        ));
+                    });
+                    (txts, rsns, calls)
+                },
+            )
         })
         .unwrap_or_default();
-    let raw_stop = body.get("stop_reason").and_then(Value::as_str).unwrap_or("end_turn");
+    let raw_stop = body
+        .get("stop_reason")
+        .and_then(Value::as_str)
+        .unwrap_or("end_turn");
     let finish = map_stop_reason(ANTHROPIC_STOP_MAP, raw_stop);
-    build_canonical_chat(id, model, text_parts.join(""), tool_calls, finish, body.get("usage").cloned())
+    build_canonical_chat(CanonicalRespFields {
+        id,
+        model,
+        text: texts.join(""),
+        reasoning: reasonings.join(""),
+        refusal: String::new(),
+        tool_calls,
+        finish_reason: finish,
+        usage: body.get("usage").cloned(),
+    })
 }
 
 fn norm_resp_gemini(body: Value) -> Value {
-    let cand = body.get("candidates").and_then(Value::as_array).and_then(|c| c.first());
-    let parts = cand.and_then(|c| c.get("content")).and_then(|c| c.get("parts")).and_then(Value::as_array);
-    let (text_parts, tool_calls) = parts
+    let cand = body
+        .get("candidates")
+        .and_then(Value::as_array)
+        .and_then(|c| c.first());
+    let parts = cand
+        .and_then(|c| c.get("content"))
+        .and_then(|c| c.get("parts"))
+        .and_then(Value::as_array);
+    let (texts, reasonings, tool_calls) = parts
         .map(|arr| {
-            arr.iter().enumerate().fold((Vec::new(), Vec::new()), |(mut texts, mut calls), (idx, p)| {
-                let _ = p.get("text").and_then(Value::as_str).map(|t| texts.push(t));
-                let _ = p.get("functionCall").map(|fc| {
-                    let args = fc.get("args").cloned().unwrap_or_else(|| json!({})).to_string();
-                    calls.push(make_tool_call(format!("call_gemini_{idx}"), json_str_or_empty(fc, "name"), args));
-                });
-                (texts, calls)
-            })
+            arr.iter().enumerate().fold(
+                (Vec::new(), Vec::new(), Vec::new()),
+                |(mut txts, mut rsns, mut calls), (idx, p)| {
+                    let is_thought = is_thought_or_reasoning_part(p);
+                    let _ = mux::gate_opt(is_thought, ())
+                        .and_then(|_| p.get("text").and_then(Value::as_str))
+                        .map(|t| rsns.push(t));
+                    let _ = mux::gate_opt(logic::not(is_thought), ())
+                        .and_then(|_| p.get("text").and_then(Value::as_str))
+                        .map(|t| txts.push(t));
+                    let _ = p.get("functionCall").map(|fc| {
+                        let args = fc.get("args").cloned().unwrap_or_else(|| json!({})).to_string();
+                        calls.push(make_tool_call(
+                            format!("call_gemini_{idx}"),
+                            json_str_or_empty(fc, "name"),
+                            args,
+                        ));
+                    });
+                    (txts, rsns, calls)
+                },
+            )
         })
         .unwrap_or_default();
-    let raw_finish = cand.and_then(|c| c.get("finishReason")).and_then(Value::as_str).unwrap_or("STOP");
-    let finish = mux::mux2(cmp::gt(tool_calls.len(), 0), "tool_calls", map_stop_reason(GEMINI_FINISH_MAP, raw_finish));
-    let model = body.get("modelVersion").and_then(Value::as_str).unwrap_or("");
-    build_canonical_chat("gemini_v4", model, text_parts.join(""), tool_calls, finish, None)
+    let raw_finish = cand
+        .and_then(|c| c.get("finishReason"))
+        .and_then(Value::as_str)
+        .unwrap_or("STOP");
+    let mapped_finish = map_stop_reason(GEMINI_FINISH_MAP, raw_finish);
+    let finish = mux::mux2(
+        cmp::eq(mapped_finish, "content_filter"),
+        "content_filter",
+        mux::mux2(cmp::gt(tool_calls.len(), 0), "tool_calls", mapped_finish),
+    );
+    let model = body
+        .get("modelVersion")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    build_canonical_chat(CanonicalRespFields {
+        id: "gemini_v4".to_owned(),
+        model,
+        text: texts.join(""),
+        reasoning: reasonings.join(""),
+        refusal: String::new(),
+        tool_calls,
+        finish_reason: finish,
+        usage: None,
+    })
 }
 
 /// Normalize an upstream wire response from any supported protocol into canonical OpenAI Chat JSON.

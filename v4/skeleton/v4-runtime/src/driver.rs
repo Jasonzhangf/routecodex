@@ -7,10 +7,12 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use pipeline_runtime::ontology::CompositeChip;
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio::sync::Notify;
 use uuid::Uuid;
-use v4_compat::{v4_compat_apply_circuit, CompatApplyInput, DEFAULT_COMPAT_APPLY_POLICY};
+use v4_compat::{
+    restore_compat_response, v4_compat_apply_circuit, CompatApplyInput, DEFAULT_COMPAT_APPLY_POLICY,
+};
 use v4_config::{CompiledProvider, ConfigManifest};
 use v4_error::{
     v4_error_adjudicate_circuit, ErrorSettlementOutcome, ErrorSourceFacts, ErrorSourceKind,
@@ -21,10 +23,12 @@ use v4_ontology::states::{
     RequestExecutionEvent, RequestExecutionState, REQUEST_EXECUTION_TRANSITIONS,
 };
 use v4_protocol::{
-    normalize_upstream_response, project_client_response, v4_protocol_harvest_tools_circuit,
+    normalize_upstream_response, project_client_response, project_history_images_to_text,
+    v4_protocol_continuation_bind_circuit, v4_protocol_harvest_tools_circuit,
     v4_protocol_project_request_circuit, v4_protocol_settle_response_circuit,
-    DeliverySettlementOutcome, RawResponseInput, RequestProjectInput, SseFrame, ToolHarvestInput,
-    ToolHarvestOutcome, WireProtocol, DEFAULT_PROTOCOL_HARVEST_POLICY,
+    ContinuationBindInput, ContinuationBindOutcome, DeliverySettlementOutcome, RawResponseInput,
+    RequestProjectInput, SseFrame, ToolHarvestInput, ToolHarvestOutcome, WireProtocol,
+    DEFAULT_CONTINUATION_BIND_POLICY, DEFAULT_PROTOCOL_HARVEST_POLICY,
     DEFAULT_PROTOCOL_PROJECT_POLICY, DEFAULT_PROTOCOL_SETTLE_POLICY,
 };
 use v4_router::{
@@ -40,14 +44,16 @@ use crate::candidate_plan::{
     has_remaining_after, ordered_pool_names, plan_attempt_candidates, resolve_effective_target,
     success_health_event,
 };
+use crate::continuation_store::ContinuationStore;
 
 const DEFAULT_TIMEOUT_MS: u64 = 60_000;
 const MAX_ATTEMPTS: usize = 32;
 
-/// Shared immutable config manifest, mutable health store, and per-connection abort table.
+/// Shared immutable config manifest, mutable health/continuation stores, and abort table.
 pub struct AppState {
     pub manifest: Arc<ConfigManifest>,
     pub health_store: Arc<HealthStore>,
+    pub continuation_store: Arc<ContinuationStore>,
     pub abort_map: Arc<Mutex<HashMap<SocketAddr, Arc<Notify>>>>,
     pub generation: u64,
     pub supervisor_pid: u32,
@@ -58,6 +64,7 @@ impl AppState {
         Self {
             manifest: Arc::new(manifest),
             health_store: Arc::new(HealthStore::new()),
+            continuation_store: Arc::new(ContinuationStore::default()),
             abort_map: Arc::new(Mutex::new(HashMap::new())),
             generation,
             supervisor_pid,
@@ -168,6 +175,78 @@ fn recover_or_abort(
     }
 }
 
+fn req_turn_items(entry_protocol: WireProtocol, body: &Value) -> Vec<Value> {
+    if entry_protocol == WireProtocol::OpenAiResponses {
+        match body.get("input") {
+            Some(Value::Array(arr)) => arr.clone(),
+            Some(Value::String(s)) => vec![json!({ "role": "user", "content": s })],
+            _ => Vec::new(),
+        }
+    } else {
+        body.get("messages").and_then(Value::as_array).cloned().unwrap_or_default()
+    }
+}
+
+fn bind_continuation_request(
+    state: &AppState,
+    entry_protocol: WireProtocol,
+    req_body: &Value,
+) -> (Value, Vec<Value>) {
+    let prev_id = req_body
+        .get("previous_response_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let prior = prev_id.and_then(|id| state.continuation_store.get(id));
+    let outcome = v4_protocol_continuation_bind_circuit().run(
+        &DEFAULT_CONTINUATION_BIND_POLICY,
+        ContinuationBindInput {
+            has_previous_response_id: prev_id.is_some(),
+            found_history: prior.is_some(),
+            refill_count: 0,
+            needs_refill: false,
+        },
+    );
+    let mut effective = req_body.clone();
+    let mut items = prior.unwrap_or_default();
+    if matches!(outcome, Ok(ContinuationBindOutcome::BindHistory)) {
+        items.extend(req_turn_items(entry_protocol, req_body));
+        if let Some(obj) = effective.as_object_mut() {
+            let key = if entry_protocol == WireProtocol::OpenAiResponses { "input" } else { "messages" };
+            obj.insert(key.to_owned(), Value::Array(items.clone()));
+        }
+        (effective, items)
+    } else {
+        (effective, req_turn_items(entry_protocol, req_body))
+    }
+}
+
+fn store_continuation_snapshot(state: &AppState, mut history: Vec<Value>, outcome: &DriverOutcome) {
+    let DriverOutcome::Json { body, .. } = outcome else { return };
+    let Some(resp_id) = body.get("id").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) else {
+        return;
+    };
+    let reply = body
+        .get("output")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.iter().find(|it| it.get("type").and_then(Value::as_str) == Some("message")))
+        .and_then(|msg| msg.get("content"))
+        .and_then(Value::as_array)
+        .and_then(|parts| parts.iter().find_map(|p| p.get("text").and_then(Value::as_str)))
+        .or_else(|| {
+            body.get("choices")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(|c| c.get("message"))
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_str)
+        });
+    if let Some(text) = reply.filter(|s| !s.is_empty()) {
+        history.push(json!({ "role": "assistant", "content": text }));
+    }
+    state.continuation_store.put(resp_id.to_owned(), history);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_outbound_request(
     entry_protocol: WireProtocol,
@@ -175,6 +254,7 @@ fn build_outbound_request(
     base_url: &str,
     compat_profile: Option<&str>,
     timeout_ms: u64,
+    headers: Vec<(String, String)>,
     model: &str,
     req_body: &Value,
     api_key: String,
@@ -196,18 +276,24 @@ fn build_outbound_request(
         }
     }
     Ok(ProviderWireRequest {
-        base_url: base_url.to_owned(), path: projected.path, api_key, body, timeout_ms,
+        base_url: base_url.to_owned(), path: projected.path, api_key, body, timeout_ms, headers,
     })
 }
 
 fn settle_buffered_response(
     entry_protocol: WireProtocol,
     target_protocol: WireProtocol,
+    folded_from_sse: bool,
+    compat_profile: Option<&str>,
     body: Value,
     want_stream: bool,
     model: &str,
 ) -> ResponsePipeOutcome {
-    let canonical = normalize_upstream_response(target_protocol, body);
+    let norm_proto = if folded_from_sse { WireProtocol::OpenAiChat } else { target_protocol };
+    let canonical = restore_compat_response(
+        compat_profile,
+        normalize_upstream_response(norm_proto, body),
+    );
     let harvested = match v4_protocol_harvest_tools_circuit()
         .run(&DEFAULT_PROTOCOL_HARVEST_POLICY, ToolHarvestInput { body_json: canonical })
     {
@@ -254,27 +340,20 @@ fn prepare_provider_attempt(
     model: &str,
     iface_override: Option<&str>,
     req_body: &Value,
-) -> Result<(WireProtocol, ProviderWireRequest), (bool, String)> {
+) -> Result<(WireProtocol, Option<String>, ProviderWireRequest), (bool, String)> {
     let Some(provider_cfg) = manifest.provider(provider_id) else {
         return Err((true, "PROVIDER_NOT_FOUND".to_owned()));
     };
     let (target_protocol, base_url, compat_profile, timeout_ms) =
         resolve_effective_target(provider_cfg, iface_override, DEFAULT_TIMEOUT_MS)
             .map_err(|err| (true, err))?;
-    if !provider_cfg.headers().is_empty() {
-        tracing::debug!(
-            provider = %provider_id.as_str(),
-            header_count = provider_cfg.headers().len(),
-            "provider static headers configured (wire injection pending M5)"
-        );
-    }
     let api_key = resolve_provider_key(provider_cfg, key_alias).map_err(|err| (true, err))?;
     let wire_req = build_outbound_request(
         entry_protocol, target_protocol, &base_url, compat_profile.as_deref(),
-        timeout_ms, model, req_body, api_key,
+        timeout_ms, provider_cfg.headers().to_vec(), model, req_body, api_key,
     )
     .map_err(|err| (false, err))?;
-    Ok((target_protocol, wire_req))
+    Ok((target_protocol, compat_profile, wire_req))
 }
 
 fn exhausted_reason() -> String {
@@ -320,13 +399,16 @@ pub async fn handle_proxy_request_with_session(
         Err(reason) => return DriverOutcome::TransportAbort { reason },
     };
 
-    let classified = match classify_route(&state.manifest, entry_protocol, &req_body) {
+    let (effective_req_body, history_items) =
+        bind_continuation_request(&state, entry_protocol, &req_body);
+    let classified = match classify_route(&state.manifest, entry_protocol, &effective_req_body) {
         Ok(out) => out,
         Err(reason) => return abort_outcome(exec_state, reason),
     };
     let ordered_pools = ordered_pool_names(&classified);
     let rotation_cursor = state.health_store.next_rotation_index(&classified.primary_pool);
     let mut excluded_providers: Vec<ProviderId> = Vec::new();
+    let mut refill_count: u8 = 0;
 
     for _ in 0..MAX_ATTEMPTS {
         let tiers = expand_all_tiers(&state.manifest, &state.health_store, &ordered_pools);
@@ -334,6 +416,11 @@ pub async fn handle_proxy_request_with_session(
         let (attempt_candidates, effective_vision) = plan_attempt_candidates(
             &tiers, &excluded_providers, classified.requires_vision, pinned.as_ref(),
         );
+        let attempt_body = if classified.requires_vision && !effective_vision {
+            project_history_images_to_text(&effective_req_body)
+        } else {
+            effective_req_body.clone()
+        };
         let attempt_id = match AttemptId::parse(&format!("att-{}", Uuid::new_v4().simple())) {
             Ok(id) => id,
             Err(err) => return abort_outcome(exec_state, err.to_owned()),
@@ -362,9 +449,9 @@ pub async fn handle_proxy_request_with_session(
         let has_remaining = has_remaining_after(&tiers, &excluded_providers, &provider_id);
         let iface_override =
             find_interface_override(&tiers, &provider_id, &dispatch.key_alias, &dispatch.model);
-        let (target_protocol, wire_req) = match prepare_provider_attempt(
+        let (target_protocol, compat_profile, wire_req) = match prepare_provider_attempt(
             &state.manifest, entry_protocol, &provider_id, &dispatch.key_alias,
-            &dispatch.model, iface_override, &req_body,
+            &dispatch.model, iface_override, &attempt_body,
         ) {
             Ok(prepared) => prepared,
             Err((true, detail)) => {
@@ -381,23 +468,58 @@ pub async fn handle_proxy_request_with_session(
         };
 
         let error_facts = match execute_attempt(dispatch.auth, wire_req).await {
-            ProviderAttemptOutcome::BufferedSuccess { body, .. } => {
+            ProviderAttemptOutcome::BufferedSuccess { body, folded_from_sse, .. } => {
+                let is_incomplete =
+                    body.get("status").and_then(Value::as_str) == Some("incomplete");
                 let model = requested_model.as_deref().unwrap_or(dispatch.model.as_str());
-                match settle_buffered_response(entry_protocol, target_protocol, body, want_stream, model) {
+                let pipe_outcome = if is_incomplete {
+                    ResponsePipeOutcome::Empty502
+                } else {
+                    settle_buffered_response(
+                        entry_protocol, target_protocol, folded_from_sse,
+                        compat_profile.as_deref(), body, want_stream, model,
+                    )
+                };
+                match pipe_outcome {
                     ResponsePipeOutcome::Deliver(outcome) => {
                         let ok_ev = success_health_event(state.health_store.state(&provider_id));
                         let _ = state.health_store.apply_event(&provider_id, ok_ev);
                         if let Some(sk) = session_key.as_deref() {
                             state.health_store.pin_route(sk, provider_id, dispatch.model, dispatch.key_alias);
                         }
+                        store_continuation_snapshot(&state, history_items, &outcome);
                         let _ = step_exec(exec_state, RequestExecutionEvent::Commit)
                             .and_then(|s| step_exec(s, RequestExecutionEvent::Finish));
                         return outcome;
                     }
-                    ResponsePipeOutcome::Empty502 => ErrorSourceFacts {
-                        kind: ErrorSourceKind::EmptyResponse502, status: Some(502),
-                        has_remaining_candidate: has_remaining, provider_id: Some(provider_id),
-                    },
+                    ResponsePipeOutcome::Empty502 => {
+                        if is_incomplete || !has_remaining {
+                            if let Ok(ContinuationBindOutcome::Refill { next_refill_count }) =
+                                v4_protocol_continuation_bind_circuit().run(
+                                    &DEFAULT_CONTINUATION_BIND_POLICY,
+                                    ContinuationBindInput {
+                                        has_previous_response_id: false,
+                                        found_history: false,
+                                        refill_count,
+                                        needs_refill: true,
+                                    },
+                                )
+                            {
+                                refill_count = next_refill_count;
+                                exec_state = match step_exec(exec_state, RequestExecutionEvent::Recover)
+                                    .and_then(|s| step_exec(s, RequestExecutionEvent::RetryRoute))
+                                {
+                                    Ok(next) => next,
+                                    Err(reason) => return DriverOutcome::TransportAbort { reason },
+                                };
+                                continue;
+                            }
+                        }
+                        ErrorSourceFacts {
+                            kind: ErrorSourceKind::EmptyResponse502, status: Some(502),
+                            has_remaining_candidate: has_remaining, provider_id: Some(provider_id),
+                        }
+                    }
                     ResponsePipeOutcome::Fatal(reason) => return abort_outcome(exec_state, reason),
                 }
             }

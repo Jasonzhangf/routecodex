@@ -2,9 +2,10 @@
 //!
 //! Allowlisted in `tools/v4-ast-gate/shell-allowlist.json`.
 
+use crate::sse_fold::fold_sse_to_completion_json;
 use futures_util::StreamExt;
-use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use reqwest::header::{HeaderName, HeaderValue};
+use serde_json::{json, Value};
 use std::time::Duration;
 use v4_ontology::sealed::{DispatchAuth, SealedState};
 use v4_ontology::states::{
@@ -19,6 +20,7 @@ pub struct ProviderWireRequest {
     pub api_key: String,
     pub body: Value,
     pub timeout_ms: u64,
+    pub headers: Vec<(String, String)>,
 }
 
 /// Outcome of one buffered upstream provider HTTP attempt.
@@ -28,6 +30,7 @@ pub enum ProviderAttemptOutcome {
         status: u16,
         body: Value,
         raw_text: String,
+        folded_from_sse: bool,
     },
     UpstreamHttpError {
         status: u16,
@@ -69,151 +72,31 @@ fn build_target_url(base_url: &str, path: &str) -> String {
     format!("{base}{suffix}")
 }
 
-fn merge_tool_call_delta(acc: &mut BTreeMap<usize, Map<String, Value>>, delta_calls: &[Value]) {
-    for item in delta_calls {
-        let Some(obj) = item.as_object() else {
-            continue;
-        };
-        let index = obj
-            .get("index")
-            .and_then(Value::as_u64)
-            .map(|n| n as usize)
-            .unwrap_or(acc.len());
-        let entry = acc.entry(index).or_insert_with(Map::new);
-        if let Some(id) = obj.get("id").and_then(Value::as_str) {
-            if !id.is_empty() {
-                entry.insert("id".to_owned(), json!(id));
-            }
-        }
-        if let Some(kind) = obj.get("type").and_then(Value::as_str) {
-            if !kind.is_empty() {
-                entry.insert("type".to_owned(), json!(kind));
-            }
-        }
-        if let Some(func_delta) = obj.get("function").and_then(Value::as_object) {
-            let func_entry = entry
-                .entry("function".to_owned())
-                .or_insert_with(|| Value::Object(Map::new()));
-            if let Some(func_obj) = func_entry.as_object_mut() {
-                if let Some(name) = func_delta.get("name").and_then(Value::as_str) {
-                    if !name.is_empty() {
-                        func_obj.insert("name".to_owned(), json!(name));
-                    }
-                }
-                if let Some(args_piece) = func_delta.get("arguments").and_then(Value::as_str) {
-                    let prev = func_obj
-                        .get("arguments")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_owned();
-                    func_obj.insert("arguments".to_owned(), json!(format!("{prev}{args_piece}")));
-                }
-            }
-        }
-    }
+fn is_reserved_header(lower_name: &str, has_api_key: bool) -> bool {
+    matches!(
+        lower_name,
+        "content-type" | "content-length" | "host" | "transfer-encoding" | "connection"
+    ) || (has_api_key && lower_name == "authorization")
 }
 
-/// Fold buffered OpenAI Chat SSE `data:` frames into a single completion JSON object.
-pub fn fold_sse_to_completion_json(raw_sse: &str) -> Result<Value, String> {
-    let mut id: Option<String> = None;
-    let mut created: Option<Value> = None;
-    let mut model: Option<String> = None;
-    let mut role = "assistant".to_owned();
-    let mut content = String::new();
-    let mut refusal = String::new();
-    let mut finish_reason: Option<String> = None;
-    let mut usage: Option<Value> = None;
-    let mut tool_calls: BTreeMap<usize, Map<String, Value>> = BTreeMap::new();
-
-    for line in raw_sse.lines() {
-        let trimmed = line.trim();
-        let Some(data) = trimmed.strip_prefix("data:") else {
-            continue;
-        };
-        let payload = data.trim();
-        if payload.is_empty() {
+/// Filter custom provider headers, skipping empty entries and reserved wire headers.
+pub fn filter_custom_headers(
+    headers: &[(String, String)],
+    has_api_key: bool,
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (name, val) in headers {
+        let trimmed_name = name.trim();
+        let trimmed_val = val.trim();
+        if trimmed_name.is_empty() || trimmed_val.is_empty() {
             continue;
         }
-        if payload == "[DONE]" {
-            break;
-        }
-        let chunk: Value = serde_json::from_str(payload)
-            .map_err(|err| format!("SSE_CHUNK_JSON_INVALID: {err}"))?;
-        if id.is_none() {
-            id = chunk.get("id").and_then(Value::as_str).map(str::to_owned);
-        }
-        if created.is_none() {
-            created = chunk.get("created").cloned();
-        }
-        if model.is_none() {
-            model = chunk
-                .get("model")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-        }
-        if let Some(u) = chunk.get("usage") {
-            if !u.is_null() {
-                usage = Some(u.clone());
-            }
-        }
-        let Some(choice) = chunk
-            .get("choices")
-            .and_then(Value::as_array)
-            .and_then(|arr| arr.first())
-        else {
+        if is_reserved_header(&trimmed_name.to_ascii_lowercase(), has_api_key) {
             continue;
-        };
-        if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
-            finish_reason = Some(reason.to_owned());
         }
-        if let Some(delta) = choice.get("delta").and_then(Value::as_object) {
-            if let Some(r) = delta.get("role").and_then(Value::as_str) {
-                if !r.is_empty() {
-                    role = r.to_owned();
-                }
-            }
-            if let Some(piece) = delta.get("content").and_then(Value::as_str) {
-                content.push_str(piece);
-            }
-            if let Some(refusal_piece) = delta.get("refusal").and_then(Value::as_str) {
-                refusal.push_str(refusal_piece);
-            }
-            if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
-                merge_tool_call_delta(&mut tool_calls, calls);
-            }
-        }
+        out.push((trimmed_name.to_owned(), trimmed_val.to_owned()));
     }
-
-    let mut message = Map::new();
-    message.insert("role".to_owned(), json!(role));
-    if !content.is_empty() {
-        message.insert("content".to_owned(), json!(content));
-    } else {
-        message.insert("content".to_owned(), Value::Null);
-    }
-    if !refusal.is_empty() {
-        message.insert("refusal".to_owned(), json!(refusal));
-    }
-    if !tool_calls.is_empty() {
-        let calls: Vec<Value> = tool_calls.into_values().map(Value::Object).collect();
-        message.insert("tool_calls".to_owned(), Value::Array(calls));
-    }
-
-    let mut root = json!({
-        "id": id.unwrap_or_else(|| "chatcmpl-v4-folded".to_owned()),
-        "object": "chat.completion",
-        "created": created.unwrap_or_else(|| json!(0)),
-        "model": model.unwrap_or_default(),
-        "choices": [{
-            "index": 0,
-            "message": Value::Object(message),
-            "finish_reason": finish_reason.unwrap_or_else(|| "stop".to_owned()),
-        }]
-    });
-    if let (Some(u), Some(obj)) = (usage, root.as_object_mut()) {
-        obj.insert("usage".to_owned(), u);
-    }
-    Ok(root)
+    out
 }
 
 async fn buffer_response_text(resp: reqwest::Response) -> Result<String, String> {
@@ -253,11 +136,22 @@ pub async fn execute_attempt(
     };
 
     let url = build_target_url(&req.base_url, &req.path);
-    let request = client
+    let has_api_key = !req.api_key.is_empty();
+    let mut request = client
         .post(&url)
-        .bearer_auth(&req.api_key)
         .header("content-type", "application/json")
         .json(&req.body);
+    if has_api_key {
+        request = request.bearer_auth(&req.api_key);
+    }
+    for (name, val) in filter_custom_headers(&req.headers, has_api_key) {
+        if let (Ok(hn), Ok(hv)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(&val),
+        ) {
+            request = request.header(hn, hv);
+        }
+    }
 
     let state = match advance_attempt(state, ProviderAttemptEvent::Send) {
         Ok(next) => next,
@@ -322,6 +216,7 @@ pub async fn execute_attempt(
                 status,
                 body,
                 raw_text,
+                folded_from_sse: is_sse,
             }
         }
         Err(message) => {

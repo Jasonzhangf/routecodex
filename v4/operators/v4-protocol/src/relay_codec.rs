@@ -1,10 +1,16 @@
 // @chip:circuit-pure
-//! Canonical request IR and 4-protocol relay normalizers/projectors.
+//! Canonical request IR and 4-protocol relay normalizers/projectors with
+//! multi-part content (`text`, `image_url`, `input_text`, `input_image`,
+//! `image`, `inlineData`) and tool call/result fidelity.
 
-use crate::chat_settle::{insert_if_present, is_non_empty_str};
+use crate::chat_settle::is_non_empty_str;
+use crate::content_parts::{
+    extract_gemini_tool_response_text, join_canonical_text, parse_canonical_parts, CanonicalPart,
+};
 use crate::proto_tables::{
     extract_text_from_parts, json_str_or_empty, put_non_null, WireProtocol,
 };
+use crate::relay_emit::{emit_anthropic, emit_chat, emit_gemini, emit_responses};
 use pipeline_runtime::operators::{cmp, logic, lut, mux};
 use serde_json::{json, Map, Value};
 
@@ -12,6 +18,7 @@ use serde_json::{json, Map, Value};
 pub(crate) struct CanonicalMsg {
     pub(crate) role: String,
     pub(crate) text: String,
+    pub(crate) parts: Vec<CanonicalPart>,
     pub(crate) tool_calls: Vec<Value>,
     pub(crate) tool_call_id: Option<String>,
 }
@@ -84,11 +91,16 @@ fn norm_chat(body: &Value, model: &str) -> CanonicalReq {
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
-                .map(|m| CanonicalMsg {
-                    role: m.get("role").and_then(Value::as_str).unwrap_or("user").to_owned(),
-                    text: extract_text_from_parts(m.get("content")),
-                    tool_calls: m.get("tool_calls").and_then(Value::as_array).cloned().unwrap_or_default(),
-                    tool_call_id: m.get("tool_call_id").and_then(Value::as_str).map(str::to_owned),
+                .map(|m| {
+                    let parts = parse_canonical_parts(m.get("content"));
+                    let text = join_canonical_text(&parts);
+                    CanonicalMsg {
+                        role: m.get("role").and_then(Value::as_str).unwrap_or("user").to_owned(),
+                        text,
+                        parts,
+                        tool_calls: m.get("tool_calls").and_then(Value::as_array).cloned().unwrap_or_default(),
+                        tool_call_id: m.get("tool_call_id").and_then(Value::as_str).map(str::to_owned),
+                    }
                 })
                 .collect()
         })
@@ -109,6 +121,7 @@ fn norm_responses_item(item: &Value) -> CanonicalMsg {
     let fc_msg = CanonicalMsg {
         role: "assistant".to_owned(),
         text: String::new(),
+        parts: Vec::new(),
         tool_calls: vec![json!({
             "id": item.get("call_id").or_else(|| item.get("id")).and_then(Value::as_str).unwrap_or("call_0"),
             "type": "function",
@@ -119,15 +132,27 @@ fn norm_responses_item(item: &Value) -> CanonicalMsg {
         })],
         tool_call_id: None,
     };
+    let output_text = item
+        .get("output")
+        .map(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| v.to_string())
+        })
+        .unwrap_or_default();
     let fco_msg = CanonicalMsg {
         role: "tool".to_owned(),
-        text: json_str_or_empty(item, "output"),
+        text: output_text,
+        parts: Vec::new(),
         tool_calls: Vec::new(),
         tool_call_id: item.get("call_id").and_then(Value::as_str).map(str::to_owned),
     };
+    let reg_parts = parse_canonical_parts(item.get("content"));
+    let reg_text = join_canonical_text(&reg_parts);
     let regular = CanonicalMsg {
         role: item.get("role").and_then(Value::as_str).unwrap_or("user").to_owned(),
-        text: extract_text_from_parts(item.get("content")),
+        text: reg_text,
+        parts: reg_parts,
         tool_calls: Vec::new(),
         tool_call_id: None,
     };
@@ -143,6 +168,7 @@ fn norm_responses(body: &Value, model: &str) -> CanonicalReq {
         vec![CanonicalMsg {
             role: "user".to_owned(),
             text: s.to_owned(),
+            parts: vec![CanonicalPart::text(s.to_owned())],
             tool_calls: Vec::new(),
             tool_call_id: None,
         }]
@@ -166,18 +192,23 @@ fn norm_anthropic_msg(msg: &Value) -> CanonicalMsg {
     let role = msg.get("role").and_then(Value::as_str).unwrap_or("user").to_owned();
     let content = msg.get("content");
     let blocks = content.and_then(Value::as_array);
-    let text = blocks
+    let parts = blocks
         .map(|arr| {
-            arr.iter()
-                .filter_map(|b| {
-                    let btype = b.get("type").and_then(Value::as_str).unwrap_or("text");
-                    let keep = logic::or(cmp::eq(btype, "text"), cmp::eq(btype, "tool_result"));
-                    mux::gate_opt(keep, ()).and_then(|_| b.get("text").or_else(|| b.get("content")).and_then(Value::as_str))
-                })
-                .collect::<Vec<&str>>()
-                .join("")
+            arr.iter().fold(Vec::new(), |mut acc, b| {
+                let btype = b.get("type").and_then(Value::as_str).unwrap_or("text");
+                let is_tr = cmp::eq(btype, "tool_result");
+                let _ = mux::gate_opt(is_tr, ()).map(|_| {
+                    let tr_text = extract_text_from_parts(b.get("content"));
+                    let _ = mux::gate_opt(is_non_empty_str(&tr_text), ())
+                        .map(|_| acc.push(CanonicalPart::text(tr_text)));
+                });
+                let _ = mux::gate_opt(logic::not(logic::or(is_tr, cmp::eq(btype, "tool_use"))), ())
+                    .map(|_| acc.extend(parse_canonical_parts(Some(&Value::Array(vec![b.clone()])))));
+                acc
+            })
         })
-        .unwrap_or_else(|| extract_text_from_parts(content));
+        .unwrap_or_else(|| parse_canonical_parts(content));
+    let text = join_canonical_text(&parts);
     let tool_calls = blocks
         .map(|arr| {
             arr.iter()
@@ -203,7 +234,12 @@ fn norm_anthropic_msg(msg: &Value) -> CanonicalMsg {
             })
             .next()
     });
-    CanonicalMsg { role, text, tool_calls, tool_call_id }
+    let resolved_role = mux::mux2_owned(
+        logic::and(cmp::is_some(&tool_call_id), cmp::eq(role.as_str(), "user")),
+        "tool".to_owned(),
+        role,
+    );
+    CanonicalMsg { role: resolved_role, text, parts, tool_calls, tool_call_id }
 }
 
 fn norm_anthropic(body: &Value, model: &str) -> CanonicalReq {
@@ -235,34 +271,40 @@ fn norm_gemini(body: &Value, model: &str) -> CanonicalReq {
             arr.iter()
                 .map(|c| {
                     let raw_role = c.get("role").and_then(Value::as_str).unwrap_or("user");
-                    let role = mux::mux2(cmp::eq(raw_role, "model"), "assistant", raw_role);
-                    let tool_calls = c
-                        .get("parts")
-                        .and_then(Value::as_array)
+                    let ps_opt = c.get("parts").and_then(Value::as_array);
+                    let mut parts = parse_canonical_parts(c.get("parts"));
+                    let (tool_calls, tool_resp) = ps_opt
                         .map(|ps| {
-                            ps.iter()
-                                .enumerate()
-                                .filter_map(|(idx, p)| {
-                                    p.get("functionCall").map(|fc| {
+                            ps.iter().enumerate().fold(
+                                (Vec::new(), None::<(String, String)>),
+                                |(mut calls, resp_acc), (idx, p)| {
+                                    let _ = p.get("functionCall").map(|fc| {
                                         let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
-                                        json!({
+                                        calls.push(json!({
                                             "id": format!("call_gemini_{idx}"),
                                             "type": "function",
-                                            "function": {
-                                                "name": json_str_or_empty(fc, "name"),
-                                                "arguments": args.to_string()
-                                            }
-                                        })
-                                    })
-                                })
-                                .collect()
+                                            "function": { "name": json_str_or_empty(fc, "name"), "arguments": args.to_string() }
+                                        }));
+                                    });
+                                    let next_resp = resp_acc.or_else(|| extract_gemini_tool_response_text(p));
+                                    (calls, next_resp)
+                                },
+                            )
                         })
                         .unwrap_or_default();
+                    let _ = tool_resp
+                        .as_ref()
+                        .map(|(_, rtxt)| parts.push(CanonicalPart::text(rtxt.clone())));
+                    let text = join_canonical_text(&parts);
+                    let has_resp = cmp::is_some(&tool_resp);
+                    let base_role = mux::mux2(cmp::eq(raw_role, "model"), "assistant", raw_role);
+                    let role = mux::mux2(has_resp, "tool", base_role);
                     CanonicalMsg {
                         role: role.to_owned(),
-                        text: extract_text_from_parts(c.get("parts")),
+                        text,
+                        parts,
                         tool_calls,
-                        tool_call_id: None,
+                        tool_call_id: tool_resp.map(|(name, _)| name),
                     }
                 })
                 .collect()
@@ -285,136 +327,4 @@ fn norm_gemini(body: &Value, model: &str) -> CanonicalReq {
         stream: false,
         model: model.to_owned(),
     }
-}
-
-fn emit_chat(req: &CanonicalReq) -> Value {
-    let mut messages: Vec<Value> = req
-        .system
-        .iter()
-        .map(|s| json!({ "role": "system", "content": s }))
-        .collect();
-    messages.extend(req.messages.iter().map(|m| {
-        let mut obj = Map::new();
-        obj.insert("role".to_owned(), json!(m.role));
-        let null_content = logic::and(m.text.is_empty(), cmp::gt(m.tool_calls.len(), 0));
-        obj.insert("content".to_owned(), mux::mux2_owned(null_content, Value::Null, json!(m.text)));
-        insert_if_present(&mut obj, "tool_calls", mux::gate_opt(cmp::gt(m.tool_calls.len(), 0), json!(m.tool_calls)));
-        insert_if_present(&mut obj, "tool_call_id", m.tool_call_id.as_ref().map(|id| json!(id)));
-        Value::Object(obj)
-    }));
-    let tools: Vec<Value> = req
-        .tools
-        .iter()
-        .map(|t| json!({ "type": "function", "function": t }))
-        .collect();
-    let mut out = Map::new();
-    out.insert("model".to_owned(), json!(req.model));
-    out.insert("messages".to_owned(), Value::Array(messages));
-    insert_if_present(&mut out, "tools", mux::gate_opt(cmp::gt(tools.len(), 0), Value::Array(tools)));
-    put_non_null(&mut out, "temperature", req.temperature.clone());
-    put_non_null(&mut out, "max_tokens", req.max_tokens.clone());
-    insert_if_present(&mut out, "stream", mux::gate_opt(req.stream, json!(true)));
-    Value::Object(out)
-}
-
-fn emit_responses(req: &CanonicalReq) -> Value {
-    let input: Vec<Value> = req
-        .messages
-        .iter()
-        .filter(|m| cmp::ne(m.role.as_str(), "system"))
-        .map(|m| {
-            let tool_out = json!({
-                "type": "function_call_output",
-                "call_id": m.tool_call_id.as_deref().unwrap_or("call_0"),
-                "output": m.text
-            });
-            let text_item = json!({ "role": m.role, "content": [{ "type": "input_text", "text": m.text }] });
-            mux::mux2_owned(cmp::eq(m.role.as_str(), "tool"), tool_out, text_item)
-        })
-        .collect();
-    let sys_from_msgs = req
-        .messages
-        .iter()
-        .filter(|m| cmp::eq(m.role.as_str(), "system"))
-        .map(|m| m.text.as_str())
-        .collect::<Vec<&str>>()
-        .join("\n");
-    let instructions = req
-        .system
-        .clone()
-        .or_else(|| mux::gate_opt(is_non_empty_str(&sys_from_msgs), sys_from_msgs));
-    let mut out = Map::new();
-    out.insert("model".to_owned(), json!(req.model));
-    insert_if_present(&mut out, "instructions", instructions.map(Value::String));
-    out.insert("input".to_owned(), Value::Array(input));
-    insert_if_present(&mut out, "tools", mux::gate_opt(cmp::gt(req.tools.len(), 0), Value::Array(req.tools.clone())));
-    put_non_null(&mut out, "temperature", req.temperature.clone());
-    put_non_null(&mut out, "max_output_tokens", req.max_tokens.clone());
-    insert_if_present(&mut out, "stream", mux::gate_opt(req.stream, json!(true)));
-    Value::Object(out)
-}
-
-fn emit_anthropic(req: &CanonicalReq) -> Value {
-    let msgs: Vec<Value> = req
-        .messages
-        .iter()
-        .filter(|m| cmp::ne(m.role.as_str(), "system"))
-        .map(|m| {
-            let role = mux::mux2(cmp::eq(m.role.as_str(), "assistant"), "assistant", "user");
-            json!({ "role": role, "content": [{ "type": "text", "text": m.text }] })
-        })
-        .collect();
-    let tools: Vec<Value> = req
-        .tools
-        .iter()
-        .map(|t| {
-            json!({
-                "name": json_str_or_empty(t, "name"),
-                "description": t.get("description").cloned().unwrap_or_else(|| json!("")),
-                "input_schema": t.get("parameters").cloned().unwrap_or_else(|| json!({ "type": "object" }))
-            })
-        })
-        .collect();
-    let mut out = Map::new();
-    out.insert("model".to_owned(), json!(req.model));
-    out.insert("max_tokens".to_owned(), req.max_tokens.clone().unwrap_or_else(|| json!(1024)));
-    insert_if_present(&mut out, "system", req.system.clone().map(Value::String));
-    out.insert("messages".to_owned(), Value::Array(msgs));
-    insert_if_present(&mut out, "tools", mux::gate_opt(cmp::gt(tools.len(), 0), Value::Array(tools)));
-    put_non_null(&mut out, "temperature", req.temperature.clone());
-    insert_if_present(&mut out, "stream", mux::gate_opt(req.stream, json!(true)));
-    Value::Object(out)
-}
-
-fn emit_gemini(req: &CanonicalReq) -> Value {
-    let contents: Vec<Value> = req
-        .messages
-        .iter()
-        .filter(|m| cmp::ne(m.role.as_str(), "system"))
-        .map(|m| {
-            let role = mux::mux2(cmp::eq(m.role.as_str(), "assistant"), "model", "user");
-            json!({ "role": role, "parts": [{ "text": m.text }] })
-        })
-        .collect();
-    let mut gen_cfg = Map::new();
-    put_non_null(&mut gen_cfg, "temperature", req.temperature.clone());
-    put_non_null(&mut gen_cfg, "maxOutputTokens", req.max_tokens.clone());
-    let mut out = Map::new();
-    insert_if_present(
-        &mut out,
-        "systemInstruction",
-        req.system.as_ref().map(|s| json!({ "parts": [{ "text": s }] })),
-    );
-    out.insert("contents".to_owned(), Value::Array(contents));
-    insert_if_present(
-        &mut out,
-        "tools",
-        mux::gate_opt(cmp::gt(req.tools.len(), 0), json!([{ "functionDeclarations": req.tools }])),
-    );
-    insert_if_present(
-        &mut out,
-        "generationConfig",
-        mux::gate_opt(cmp::gt(gen_cfg.len(), 0), Value::Object(gen_cfg)),
-    );
-    Value::Object(out)
 }

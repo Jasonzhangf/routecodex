@@ -7,8 +7,13 @@
 
 pub mod chat_settle;
 pub mod client_project;
+pub mod content_parts;
+pub mod continuation_circuit;
+#[cfg(test)]
+mod depth_tests;
 pub mod proto_tables;
 pub mod relay_codec;
+pub mod relay_emit;
 pub mod request_project;
 pub mod resp_norm;
 pub mod tool_harvest;
@@ -19,6 +24,12 @@ pub use chat_settle::{
     CHAT_DELIVERABILITY_PLA, DEFAULT_PROTOCOL_SETTLE_POLICY,
 };
 pub use client_project::project_client_response;
+pub use content_parts::{project_history_images_to_text, HISTORICAL_IMAGE_PLACEHOLDER};
+pub use continuation_circuit::{
+    should_refill_attempt, v4_protocol_continuation_bind_circuit, ContinuationBindDecision,
+    ContinuationBindInput, ContinuationBindOutcome, V4ContinuationBindColdPolicy,
+    CONTINUATION_BIND_PLA, DEFAULT_CONTINUATION_BIND_POLICY,
+};
 pub use proto_tables::{
     ExecutionMode, WireProtocol, WireProtocolSpec, EXECUTION_MODE_PLA, WIRE_PROTOCOLS,
 };

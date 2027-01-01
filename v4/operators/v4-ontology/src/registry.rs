@@ -91,6 +91,7 @@ pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
     ChipRegistryRow::new("routecodex.v4.lifecycle.step", "L1", "V4LifecycleStepColdPolicy", "lifecycle-step-input", "lifecycle-step-output", "Pure", "v4-lifecycle", ""),
     ChipRegistryRow::new("routecodex.v4.config.synthesize_default_pool", "L1", "V4DefaultPoolSynthColdPolicy", "route-pools-facts", "default-pool-verdict", "Pure", "v4-config", ""),
     ChipRegistryRow::new("routecodex.v4.router.classify_route", "L1", "V4RouteClassifyColdPolicy", "route-classify-input", "route-classify-output", "Pure", "v4-router", ""),
+    ChipRegistryRow::new("routecodex.v4.protocol.continuation_bind", "L1", "V4ContinuationBindColdPolicy", "continuation-bind-input", "continuation-bind-outcome", "Pure", "v4-protocol", ""),
 ];
 
 // @table:decisions id=v4.decisions.ontology_non_empty object=ConfigManifest
@@ -253,12 +254,12 @@ mod tests {
             .expect("verify circuit passes");
         assert_eq!(summary["status"], "ok");
         assert_eq!(summary["object_count"], 10);
-        assert_eq!(summary["chip_count"], 14);
+        assert_eq!(summary["chip_count"], 15);
         assert_eq!(summary["relation_count"], RELATIONS.len());
 
         let inspected = inspect_ontology_json();
         assert_eq!(inspected["object_count"], 10);
-        assert_eq!(inspected["chip_count"], 14);
+        assert_eq!(inspected["chip_count"], 15);
     }
 
     #[test]
@@ -269,7 +270,7 @@ mod tests {
                 OntologyVerifyInput {
                     object_count: 0,
                     relation_count: 13,
-                    chip_count: 14,
+                    chip_count: 15,
                 },
             )
             .expect_err("zero object count must fail closed");

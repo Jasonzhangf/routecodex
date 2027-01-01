@@ -90,9 +90,11 @@ Direct 与 Relay 共用同一条 `RequestPrepareDag` / `ResponseSettleDag` 主�
    - 10 大 Ontology 本体与 `DispatchAuth` 私有字段、无 `Deserialize`/`Default`；
    - 跨函数 AST/Token 指纹查重（>= 12 token 且 Jaccard >= 0.75 阻断）+ 禁用本地重实现函数名。
 
-## 7. 里程碑路线（M0 -> M3）
+## 7. 里程碑路线（M0 -> M5）
 
 - [x] M0（PR #1110）：独立 worktree、蓝图、`v4/` 9-crate 骨架、10 个 Object 与独立状态表、`v4-ast-gate` 四道门禁、`v4-config` SESE 配置发布电路与 `rccv4 config check` / `rccv4 ontology inspect` 隔离实证。
 - [x] M1（PR #1112）：OpenAI Chat 单协议 JSON + SSE SESE 主链与 `v4-router` / `v4-error` / `v4-transport` 故障转移闭环。
 - [x] M2（PR #1113）：Responses / Anthropic / Gemini 3+3 表映射、单一 SSE Transducer、tool markup 收割、`v4-compat` 与 Responses WebSocket。
-- [x] M3（进行中/收口）：`v4-lifecycle` 单一 supervisor + 封闭 `HandoffLease` 托管热重启、全部 7 项隔离黑盒实证与 `rccv4 server start|serve|status|restart|stop` 闭环。
+- [x] M3（PR #1115）：`v4-lifecycle` 单一 supervisor + 封闭 `HandoffLease` 托管热重启、全部 7 项隔离黑盒实证与 `rccv4 server start|serve|status|restart|stop` 闭环。
+- [x] M4（PR #1116）：V2/V3 配置方言与 `provider/*/config.v2.toml` 目录加载、`routes.main`+`routes.sub` 自动合成 `default` 池、意图分类路由（视觉/文本）、会话亲和与失败切换、多静态 Key 轮询与 8 项隔离实证。
+- [ ] M5（进行中/收口）：推理/思考保真与 reasoning-only `Empty502`、`refusal`/`content_filter` 交付、4 协议多模态与历史图片文本降级、`previous_response_id` 续轮与单次有界 refill、8 个生产 compat profile + 双向自定义工具/命名空间还原、全 4 协议上游 SSE 折叠、自定义 provider header 透传与 9 项隔离实证（`/health` `v4-m5`）。

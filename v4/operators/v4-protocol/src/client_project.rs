@@ -1,9 +1,13 @@
 // @chip:circuit-pure
-//! 4-protocol client JSON/SSE projection over canonical OpenAI Chat completions.
+//! 4-protocol client JSON/SSE projection over canonical OpenAI Chat completions
+//! with reasoning/thinking, refusal, content_filter, and multi-part fidelity.
 
 use crate::chat_settle::{
     insert_if_present, is_non_empty_str, v4_protocol_settle_response_circuit,
     DeliverySettlementOutcome, RawResponseInput, SseFrame, DEFAULT_PROTOCOL_SETTLE_POLICY,
+};
+use crate::content_parts::{
+    extract_reasoning_text, parse_canonical_parts, project_parts, CanonicalPart,
 };
 use crate::proto_tables::{json_str_or_empty, WireProtocol};
 use pipeline_runtime::ontology::CompositeChip;
@@ -23,18 +27,25 @@ const CHAT_TO_ANTHROPIC_STOP: &[(&str, &str)] = &[
     ("tool_calls", "tool_use"),
     ("stop", "end_turn"),
     ("length", "max_tokens"),
+    ("content_filter", "refusal"),
+    ("refusal", "refusal"),
 ];
 
 const CHAT_TO_GEMINI_FINISH: &[(&str, &str)] = &[
     ("stop", "STOP"),
     ("tool_calls", "STOP"),
     ("length", "MAX_TOKENS"),
+    ("content_filter", "SAFETY"),
+    ("refusal", "SAFETY"),
 ];
 
 struct CanonicalParts<'a> {
     id: &'a str,
     model: &'a str,
-    text: &'a str,
+    text: String,
+    parts: Vec<CanonicalPart>,
+    reasoning: Option<String>,
+    refusal: Option<String>,
     tool_calls: &'a [Value],
     finish_reason: &'a str,
     usage: Option<&'a Value>,
@@ -56,14 +67,26 @@ fn extract_canonical_parts<'a>(body: &'a Value, fallback_model: &'a str) -> Cano
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or(&[]);
+    let content_val = msg.and_then(|m| m.get("content"));
+    let parts = parse_canonical_parts(content_val);
+    let text = content_val
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| crate::content_parts::join_canonical_text(&parts));
+    let reasoning = msg.and_then(extract_reasoning_text);
+    let refusal = msg
+        .and_then(|m| m.get("refusal"))
+        .and_then(Value::as_str)
+        .filter(|s| is_non_empty_str(s))
+        .map(str::to_owned);
     let default_finish = mux::mux2(cmp::gt(tool_calls.len(), 0), "tool_calls", "stop");
     CanonicalParts {
         id: body.get("id").and_then(Value::as_str).unwrap_or("resp_v4"),
         model: body_model,
-        text: msg
-            .and_then(|m| m.get("content"))
-            .and_then(Value::as_str)
-            .unwrap_or_default(),
+        text,
+        parts,
+        reasoning,
+        refusal,
         tool_calls,
         finish_reason: choice
             .and_then(|c| c.get("finish_reason"))
@@ -94,18 +117,36 @@ fn emit_client_responses(
     model: &str,
 ) -> DeliverySettlementOutcome {
     let p = extract_canonical_parts(&canonical, model);
-    let mut output: Vec<Value> = mux::gate_opt(is_non_empty_str(p.text), ())
-        .map(|_| {
+    let mut output: Vec<Value> = p
+        .reasoning
+        .as_deref()
+        .map(|r| {
             json!({
-                "id": format!("msg_{}", p.id),
-                "type": "message",
-                "role": "assistant",
-                "status": "completed",
-                "content": [{ "type": "output_text", "text": p.text }]
+                "id": format!("rs_{}", p.id),
+                "type": "reasoning",
+                "summary": [{ "type": "summary_text", "text": r }]
             })
         })
         .into_iter()
         .collect();
+    let mut msg_content: Vec<Value> = mux::gate_opt(is_non_empty_str(&p.text), ())
+        .map(|_| json!({ "type": "output_text", "text": p.text }))
+        .into_iter()
+        .collect();
+    msg_content.extend(
+        p.refusal
+            .as_deref()
+            .map(|r| json!({ "type": "refusal", "refusal": r })),
+    );
+    let _ = mux::gate_opt(cmp::gt(msg_content.len(), 0), ()).map(|_| {
+        output.push(json!({
+            "id": format!("msg_{}", p.id),
+            "type": "message",
+            "role": "assistant",
+            "status": "completed",
+            "content": msg_content
+        }));
+    });
     output.extend(p.tool_calls.iter().map(|tc| {
         let fn_obj = tc.get("function").unwrap_or(tc);
         json!({
@@ -115,28 +156,45 @@ fn emit_client_responses(
             "arguments": fn_obj.get("arguments").and_then(Value::as_str).unwrap_or("{}")
         })
     }));
+    let is_cf = logic::or(
+        cmp::eq(p.finish_reason, "content_filter"),
+        cmp::eq(p.finish_reason, "refusal"),
+    );
     let mut resp_obj = Map::new();
     resp_obj.insert("id".to_owned(), json!(p.id));
     resp_obj.insert("object".to_owned(), json!("response"));
-    resp_obj.insert("status".to_owned(), json!("completed"));
+    resp_obj.insert(
+        "status".to_owned(),
+        json!(mux::mux2(is_cf, "incomplete", "completed")),
+    );
     resp_obj.insert("model".to_owned(), json!(p.model));
     resp_obj.insert("output".to_owned(), Value::Array(output));
+    insert_if_present(
+        &mut resp_obj,
+        "incomplete_details",
+        mux::gate_opt(is_cf, json!({ "reason": "content_filter" })),
+    );
     insert_if_present(&mut resp_obj, "usage", p.usage.cloned());
     let resp_val = Value::Object(resp_obj);
-    let frames = vec![
-        SseFrame {
-            event: Some("response.created".to_owned()),
-            data: json!({ "type": "response.created", "response": { "id": p.id, "object": "response", "status": "in_progress", "model": p.model } }).to_string(),
-        },
-        SseFrame {
-            event: Some("response.output_text.delta".to_owned()),
-            data: json!({ "type": "response.output_text.delta", "delta": p.text }).to_string(),
-        },
-        SseFrame {
-            event: Some("response.completed".to_owned()),
-            data: json!({ "type": "response.completed", "response": resp_val }).to_string(),
-        },
-    ];
+
+    let mut frames = vec![SseFrame {
+        event: Some("response.created".to_owned()),
+        data: json!({ "type": "response.created", "response": { "id": p.id, "object": "response", "status": "in_progress", "model": p.model } }).to_string(),
+    }];
+    let _ = p.reasoning.as_deref().map(|r| {
+        frames.push(SseFrame {
+            event: Some("response.reasoning_summary_text.delta".to_owned()),
+            data: json!({ "type": "response.reasoning_summary_text.delta", "delta": r }).to_string(),
+        });
+    });
+    frames.push(SseFrame {
+        event: Some("response.output_text.delta".to_owned()),
+        data: json!({ "type": "response.output_text.delta", "delta": p.text }).to_string(),
+    });
+    frames.push(SseFrame {
+        event: Some("response.completed".to_owned()),
+        data: json!({ "type": "response.completed", "response": resp_val }).to_string(),
+    });
     mux::mux2_owned(
         want_stream,
         DeliverySettlementOutcome::Sse(frames),
@@ -150,10 +208,23 @@ fn emit_client_anthropic(
     model: &str,
 ) -> DeliverySettlementOutcome {
     let p = extract_canonical_parts(&canonical, model);
-    let mut content: Vec<Value> = mux::gate_opt(is_non_empty_str(p.text), ())
-        .map(|_| json!({ "type": "text", "text": p.text }))
+    let mut content: Vec<Value> = p
+        .reasoning
+        .as_deref()
+        .map(|r| json!({ "type": "thinking", "thinking": r }))
         .into_iter()
         .collect();
+    let has_images = crate::content_parts::parts_contain_image(&p.parts);
+    let _ = mux::gate_opt(has_images, ()).map(|_| {
+        content.extend(project_parts(&p.parts, WireProtocol::AnthropicMessages));
+    });
+    let _ = mux::gate_opt(logic::and(logic::not(has_images), is_non_empty_str(&p.text)), ())
+        .map(|_| content.push(json!({ "type": "text", "text": p.text })));
+    content.extend(
+        p.refusal
+            .as_deref()
+            .map(|r| json!({ "type": "text", "text": r })),
+    );
     content.extend(p.tool_calls.iter().map(|tc| {
         let fn_obj = tc.get("function").unwrap_or(tc);
         let input_val: Value = fn_obj
@@ -181,32 +252,42 @@ fn emit_client_anthropic(
     msg_obj.insert("stop_sequence".to_owned(), Value::Null);
     insert_if_present(&mut msg_obj, "usage", p.usage.cloned());
     let msg_val = Value::Object(msg_obj);
-    let frames = vec![
-        SseFrame {
-            event: Some("message_start".to_owned()),
-            data: json!({ "type": "message_start", "message": { "id": p.id, "type": "message", "role": "assistant", "model": p.model, "content": [] } }).to_string(),
-        },
-        SseFrame {
+
+    let mut frames = vec![SseFrame {
+        event: Some("message_start".to_owned()),
+        data: json!({ "type": "message_start", "message": { "id": p.id, "type": "message", "role": "assistant", "model": p.model, "content": [] } }).to_string(),
+    }];
+    let _ = p.reasoning.as_deref().map(|r| {
+        frames.push(SseFrame {
             event: Some("content_block_start".to_owned()),
-            data: json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }).to_string(),
-        },
-        SseFrame {
+            data: json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "thinking", "thinking": "" } }).to_string(),
+        });
+        frames.push(SseFrame {
             event: Some("content_block_delta".to_owned()),
-            data: json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": p.text } }).to_string(),
-        },
-        SseFrame {
-            event: Some("content_block_stop".to_owned()),
-            data: json!({ "type": "content_block_stop", "index": 0 }).to_string(),
-        },
-        SseFrame {
-            event: Some("message_delta".to_owned()),
-            data: json!({ "type": "message_delta", "delta": { "stop_reason": stop_reason, "stop_sequence": Value::Null } }).to_string(),
-        },
-        SseFrame {
-            event: Some("message_stop".to_owned()),
-            data: json!({ "type": "message_stop" }).to_string(),
-        },
-    ];
+            data: json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "thinking_delta", "thinking": r } }).to_string(),
+        });
+    });
+    let text_idx: usize = mux::mux2(cmp::is_some(&p.reasoning), 1, 0);
+    frames.push(SseFrame {
+        event: Some("content_block_start".to_owned()),
+        data: json!({ "type": "content_block_start", "index": text_idx, "content_block": { "type": "text", "text": "" } }).to_string(),
+    });
+    frames.push(SseFrame {
+        event: Some("content_block_delta".to_owned()),
+        data: json!({ "type": "content_block_delta", "index": text_idx, "delta": { "type": "text_delta", "text": p.text } }).to_string(),
+    });
+    frames.push(SseFrame {
+        event: Some("content_block_stop".to_owned()),
+        data: json!({ "type": "content_block_stop", "index": text_idx }).to_string(),
+    });
+    frames.push(SseFrame {
+        event: Some("message_delta".to_owned()),
+        data: json!({ "type": "message_delta", "delta": { "stop_reason": stop_reason, "stop_sequence": Value::Null } }).to_string(),
+    });
+    frames.push(SseFrame {
+        event: Some("message_stop".to_owned()),
+        data: json!({ "type": "message_stop" }).to_string(),
+    });
     mux::mux2_owned(
         want_stream,
         DeliverySettlementOutcome::Sse(frames),
@@ -220,10 +301,19 @@ fn emit_client_gemini(
     model: &str,
 ) -> DeliverySettlementOutcome {
     let p = extract_canonical_parts(&canonical, model);
-    let mut parts: Vec<Value> = mux::gate_opt(is_non_empty_str(p.text), ())
-        .map(|_| json!({ "text": p.text }))
+    let mut parts: Vec<Value> = p
+        .reasoning
+        .as_deref()
+        .map(|r| json!({ "thought": true, "text": r }))
         .into_iter()
         .collect();
+    let has_images = crate::content_parts::parts_contain_image(&p.parts);
+    let _ = mux::gate_opt(has_images, ()).map(|_| {
+        parts.extend(project_parts(&p.parts, WireProtocol::GeminiChat));
+    });
+    let _ = mux::gate_opt(logic::and(logic::not(has_images), is_non_empty_str(&p.text)), ())
+        .map(|_| parts.push(json!({ "text": p.text })));
+    parts.extend(p.refusal.as_deref().map(|r| json!({ "text": r })));
     parts.extend(p.tool_calls.iter().map(|tc| {
         let fn_obj = tc.get("function").unwrap_or(tc);
         let args: Value = fn_obj
