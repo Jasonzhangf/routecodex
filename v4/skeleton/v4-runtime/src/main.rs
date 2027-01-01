@@ -378,11 +378,13 @@ fn run_server_serve(config: PathBuf, generation: u64, port: Option<u16>) -> Exit
             return ExitCode::from(1);
         }
     };
+    let resolved_config_path = config.canonicalize().unwrap_or_else(|_| config.clone());
     match runtime.block_on(v4_runtime::server::run_server(
         manifest,
         generation,
         supervisor_pid,
         only_port,
+        Some(resolved_config_path),
     )) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {

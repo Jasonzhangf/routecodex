@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -90,6 +91,7 @@ pub struct AppState {
     pub abort_map: Arc<Mutex<HashMap<SocketAddr, Arc<Notify>>>>,
     pub generation: u64,
     pub supervisor_pid: u32,
+    pub config_path: Option<PathBuf>,
 }
 
 impl AppState {
@@ -103,6 +105,7 @@ impl AppState {
         event_ring: Arc<EventRing>,
         generation: u64,
         supervisor_pid: u32,
+        config_path: Option<PathBuf>,
     ) -> Self {
         Self {
             manifest,
@@ -114,6 +117,7 @@ impl AppState {
             abort_map: Arc::new(Mutex::new(HashMap::new())),
             generation,
             supervisor_pid,
+            config_path,
         }
     }
 }
@@ -317,7 +321,7 @@ fn store_continuation_snapshot(state: &AppState, mut history: Vec<Value>, outcom
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_outbound_request(
+pub(crate) fn build_outbound_request(
     entry_protocol: WireProtocol,
     target_protocol: WireProtocol,
     base_url: &str,

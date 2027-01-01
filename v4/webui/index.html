@@ -37,6 +37,53 @@
       </header>
       <main class="content" id="view-root"></main>
     </div>
+    <div class="drawer-overlay" id="provider-drawer-overlay" aria-hidden="true"></div>
+    <aside class="provider-drawer" id="provider-drawer" aria-hidden="true" aria-label="Provider configuration and test">
+      <div class="drawer-head">
+        <div class="drawer-title-group">
+          <h2 class="drawer-title" id="drawer-provider-id">Provider</h2>
+          <span class="drawer-meta mono" id="drawer-provider-meta">-</span>
+        </div>
+        <button type="button" class="ctrl-btn" id="drawer-close-btn">Close</button>
+      </div>
+      <div class="drawer-body">
+        <section class="drawer-section">
+          <div class="drawer-section-head">
+            <h3 class="drawer-section-title">Test Provider</h3>
+            <span class="drawer-meta" id="drawer-protocol">-</span>
+          </div>
+          <div class="field-grid">
+            <label class="field">
+              <span class="field-label">Model</span>
+              <input type="text" class="form-input mono" id="probe-model-input" list="probe-model-list" placeholder="model id">
+              <datalist id="probe-model-list"></datalist>
+            </label>
+            <label class="field">
+              <span class="field-label">Interface</span>
+              <select class="form-input mono" id="probe-interface-select">
+                <option value="">default</option>
+              </select>
+            </label>
+          </div>
+          <div class="drawer-actions">
+            <button type="button" class="ctrl-btn" id="probe-run-btn">Test Provider</button>
+          </div>
+          <div class="probe-result" id="probe-result" hidden></div>
+        </section>
+        <section class="drawer-section drawer-section-grow">
+          <div class="drawer-section-head">
+            <h3 class="drawer-section-title">Configuration</h3>
+            <span class="drawer-meta mono" id="drawer-file-name">-</span>
+          </div>
+          <p class="drawer-note" id="drawer-edit-note">Inline api_key values are masked as "***". Leave "***" unchanged to keep the existing secret.</p>
+          <textarea class="toml-editor mono" id="provider-toml-input" spellcheck="false" aria-label="Provider TOML configuration"></textarea>
+          <div class="drawer-banner" id="drawer-save-status" hidden></div>
+          <div class="drawer-actions">
+            <button type="button" class="ctrl-btn is-primary" id="provider-save-btn">Validate &amp; Save</button>
+          </div>
+        </section>
+      </div>
+    </aside>
   </div>
   <script src="app.js"></script>
 </body>

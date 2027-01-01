@@ -3,15 +3,15 @@
 //! Registered in `tools/v4-ast-gate/shell-allowlist.json`.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::Body;
-use axum::extract::State;
+use axum::body::{Body, Bytes};
+use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -284,13 +284,82 @@ async fn api_ontology() -> impl IntoResponse {
     Json(v4_ontology::registry::inspect_ontology_json())
 }
 
-/// Mount WebUI static assets and read-only `/_routecodex/api/*` handlers onto the main router.
+fn parse_optional_json(bytes: &Bytes) -> Result<Option<Value>, (StatusCode, Value)> {
+    if bytes.iter().all(|b| b.is_ascii_whitespace()) {
+        return Ok(None);
+    }
+    serde_json::from_slice::<Value>(bytes).map(Some).map_err(|err| {
+        (
+            StatusCode::BAD_REQUEST,
+            json!({
+                "ok": false,
+                "error": "INVALID_JSON",
+                "message": format!("failed to parse JSON body: {err}"),
+            }),
+        )
+    })
+}
+
+async fn api_provider_detail(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    let (status, payload) = crate::provider_ops::get_provider_detail(
+        &state.manifest,
+        &state.health_store,
+        &state.slot_store,
+        state.config_path.as_deref(),
+        &id,
+    );
+    (status, Json(payload))
+}
+
+async fn api_provider_save(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> impl IntoResponse {
+    let parsed = match parse_optional_json(&body) {
+        Ok(Some(v)) => v,
+        Ok(None) => json!({}),
+        Err((st, err)) => return (st, Json(err)),
+    };
+    let (status, payload) = crate::provider_ops::save_provider_toml(
+        &state.health_store,
+        &state.slot_store,
+        state.config_path.as_deref(),
+        &id,
+        &parsed,
+    );
+    (status, Json(payload))
+}
+
+async fn api_provider_test(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> impl IntoResponse {
+    let parsed = match parse_optional_json(&body) {
+        Ok(v) => v,
+        Err((st, err)) => return (st, Json(err)),
+    };
+    let (status, payload) =
+        crate::provider_ops::probe_provider(&state.manifest, &id, parsed.as_ref()).await;
+    (status, Json(payload))
+}
+
+/// Mount WebUI static assets and `/_routecodex/api/*` handlers onto the main router.
 pub fn attach_webui_routes(router: Router<Arc<AppState>>) -> Router<Arc<AppState>> {
     let with_assets = register_assets(router, WEBUI_STATIC_ASSETS);
     with_assets
         .route("/_routecodex/ui", get(|| async { Redirect::temporary("/_routecodex/ui/") }))
         .route("/_routecodex/api/overview", get(api_overview))
         .route("/_routecodex/api/providers", get(api_providers))
+        .route(
+            "/_routecodex/api/providers/:id",
+            get(api_provider_detail).put(api_provider_save),
+        )
+        .route("/_routecodex/api/providers/:id/test", post(api_provider_test))
         .route("/_routecodex/api/routes", get(api_routes))
         .route("/_routecodex/api/requests", get(api_requests))
         .route("/_routecodex/api/ontology", get(api_ontology))
@@ -302,7 +371,8 @@ struct StandaloneState {
     slots: Arc<SlotStore>,
     events: Arc<EventRing>,
     upstream: Option<String>,
-    state_dir: Option<std::path::PathBuf>,
+    state_dir: Option<PathBuf>,
+    config_path: PathBuf,
 }
 
 fn load_events_from_log(state_dir: Option<&Path>) -> Vec<RecentEvent> {
@@ -350,28 +420,54 @@ fn load_events_from_log(state_dir: Option<&Path>) -> Vec<RecentEvent> {
     parsed
 }
 
-async fn fetch_upstream_json(upstream: &str, api_path: &str) -> Option<Value> {
+async fn request_upstream_json(
+    upstream: &str,
+    method: &str,
+    api_path: &str,
+    body: Option<&Value>,
+    timeout: Duration,
+) -> Result<(StatusCode, Value), String> {
     let trimmed = upstream.trim().trim_end_matches('/');
-    let host_port = trimmed.strip_prefix("http://")?;
+    let host_port = trimmed
+        .strip_prefix("http://")
+        .ok_or_else(|| "upstream URL must start with http://".to_owned())?;
     let mut stream = tokio::time::timeout(Duration::from_secs(2), TcpStream::connect(host_port))
         .await
-        .ok()?
-        .ok()?;
-    let req = format!(
-        "GET {api_path} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\n\r\n"
-    );
-    stream.write_all(req.as_bytes()).await.ok()?;
-    let mut buf = Vec::new();
-    tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut buf))
+        .map_err(|_| "upstream connect timed out".to_owned())?
+        .map_err(|err| format!("upstream connect failed: {err}"))?;
+    let payload = body.map(Value::to_string);
+    let req = match payload.as_deref() {
+        Some(json_str) => format!(
+            "{method} {api_path} HTTP/1.1\r\nHost: {host_port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json_str}",
+            json_str.len()
+        ),
+        None => format!(
+            "{method} {api_path} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\n\r\n"
+        ),
+    };
+    stream
+        .write_all(req.as_bytes())
         .await
-        .ok()?
-        .ok()?;
-    let text = String::from_utf8(buf).ok()?;
-    let (head, body) = text.split_once("\r\n\r\n")?;
-    if !head.starts_with("HTTP/1.1 200") && !head.starts_with("HTTP/1.0 200") {
-        return None;
-    }
-    serde_json::from_str::<Value>(body).ok()
+        .map_err(|err| format!("upstream write failed: {err}"))?;
+    let mut buf = Vec::new();
+    tokio::time::timeout(timeout, stream.read_to_end(&mut buf))
+        .await
+        .map_err(|_| "upstream read timed out".to_owned())?
+        .map_err(|err| format!("upstream read failed: {err}"))?;
+    let text = String::from_utf8(buf).map_err(|err| format!("upstream utf8 error: {err}"))?;
+    let (head, resp_body) = text
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| "malformed upstream HTTP response".to_owned())?;
+    let status_code = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|tok| tok.parse::<u16>().ok())
+        .and_then(|code| StatusCode::from_u16(code).ok())
+        .ok_or_else(|| "invalid upstream HTTP status line".to_owned())?;
+    let json = serde_json::from_str::<Value>(resp_body)
+        .map_err(|err| format!("invalid upstream JSON body: {err}"))?;
+    Ok((status_code, json))
 }
 
 async fn standalone_api(
@@ -380,21 +476,120 @@ async fn standalone_api(
     fallback: impl FnOnce(&StandaloneState) -> Value,
 ) -> Json<Value> {
     if let Some(upstream) = state.upstream.as_deref() {
-        if let Some(live) = fetch_upstream_json(upstream, api_path).await {
+        if let Ok((StatusCode::OK, live)) =
+            request_upstream_json(upstream, "GET", api_path, None, Duration::from_secs(3)).await
+        {
             return Json(live);
         }
     }
     Json(fallback(&state))
 }
 
-/// Run a standalone read-only V4 WebUI server (e.g. `127.0.0.1:8777`).
+async fn forward_or_bad_gateway(
+    upstream: &str,
+    method: &str,
+    api_path: &str,
+    body: Option<&Value>,
+    timeout: Duration,
+) -> (StatusCode, Json<Value>) {
+    match request_upstream_json(upstream, method, api_path, body, timeout).await {
+        Ok((status, payload)) => (status, Json(payload)),
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "ok": false,
+                "error": "UPSTREAM_UNREACHABLE",
+                "message": err,
+            })),
+        ),
+    }
+}
+
+async fn standalone_provider_detail(
+    State(state): State<Arc<StandaloneState>>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    if let Some(upstream) = state.upstream.as_deref() {
+        let path = format!("/_routecodex/api/providers/{id}");
+        return forward_or_bad_gateway(upstream, "GET", &path, None, Duration::from_secs(3)).await;
+    }
+    let (status, payload) = crate::provider_ops::get_provider_detail(
+        &state.manifest,
+        &state.health,
+        &state.slots,
+        Some(&state.config_path),
+        &id,
+    );
+    (status, Json(payload))
+}
+
+async fn standalone_provider_save(
+    State(state): State<Arc<StandaloneState>>,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> impl IntoResponse {
+    let parsed = match parse_optional_json(&body) {
+        Ok(Some(v)) => v,
+        Ok(None) => json!({}),
+        Err((st, err)) => return (st, Json(err)),
+    };
+    if let Some(upstream) = state.upstream.as_deref() {
+        let path = format!("/_routecodex/api/providers/{id}");
+        return forward_or_bad_gateway(
+            upstream,
+            "PUT",
+            &path,
+            Some(&parsed),
+            Duration::from_secs(10),
+        )
+        .await;
+    }
+    let (status, payload) = crate::provider_ops::save_provider_toml(
+        &state.health,
+        &state.slots,
+        Some(&state.config_path),
+        &id,
+        &parsed,
+    );
+    (status, Json(payload))
+}
+
+async fn standalone_provider_test(
+    State(state): State<Arc<StandaloneState>>,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> impl IntoResponse {
+    let parsed = match parse_optional_json(&body) {
+        Ok(v) => v,
+        Err((st, err)) => return (st, Json(err)),
+    };
+    if let Some(upstream) = state.upstream.as_deref() {
+        let path = format!("/_routecodex/api/providers/{id}/test");
+        return forward_or_bad_gateway(
+            upstream,
+            "POST",
+            &path,
+            parsed.as_ref(),
+            Duration::from_secs(20),
+        )
+        .await;
+    }
+    let (status, payload) =
+        crate::provider_ops::probe_provider(&state.manifest, &id, parsed.as_ref()).await;
+    (status, Json(payload))
+}
+
+/// Run a standalone V4 WebUI server (e.g. `127.0.0.1:8777`).
 pub async fn run_standalone_webui(
     bind: &str,
     config_path: &Path,
     upstream: Option<String>,
-    state_dir: Option<std::path::PathBuf>,
+    state_dir: Option<PathBuf>,
 ) -> Result<(), String> {
     let manifest = v4_config::load_config_manifest(config_path).map_err(|e| e.to_string())?;
+    let resolved_config = config_path
+        .canonicalize()
+        .unwrap_or_else(|_| config_path.to_path_buf());
     let state = Arc::new(StandaloneState {
         manifest: Arc::new(manifest),
         health: Arc::new(HealthStore::new()),
@@ -402,6 +597,7 @@ pub async fn run_standalone_webui(
         events: Arc::new(EventRing::default()),
         upstream,
         state_dir,
+        config_path: resolved_config,
     });
     let base = register_assets(Router::new(), STANDALONE_ROOT_ASSETS);
     let app = register_assets(base, WEBUI_STATIC_ASSETS)
@@ -418,6 +614,14 @@ pub async fn run_standalone_webui(
                 build_providers_json(&st.manifest, &st.health, &st.slots)
             })
         }))
+        .route(
+            "/_routecodex/api/providers/:id",
+            get(standalone_provider_detail).put(standalone_provider_save),
+        )
+        .route(
+            "/_routecodex/api/providers/:id/test",
+            post(standalone_provider_test),
+        )
         .route("/_routecodex/api/routes", get({
             let s = state.clone();
             move || standalone_api(s, "/_routecodex/api/routes", |st| build_routes_json(&st.manifest))

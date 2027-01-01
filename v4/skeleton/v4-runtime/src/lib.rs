@@ -7,6 +7,7 @@ pub mod continuation_store;
 pub mod driver;
 pub mod event_ring;
 pub mod images;
+pub mod provider_ops;
 pub mod sample_capture;
 pub mod server;
 pub mod slot_store;
