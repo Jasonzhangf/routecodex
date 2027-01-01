@@ -2,7 +2,15 @@
 """M6 production cutover fixture generator and evidence verifier for verify-routecodex-v4."""
 import json
 import pathlib
+import re
 import sys
+
+
+def _expected_v4_version():
+    manifest = pathlib.Path(__file__).resolve().parents[4] / "skeleton/v4-runtime/Cargo.toml"
+    match = re.search(r'^version\s*=\s*"([^"]+)"', manifest.read_text(encoding="utf-8"), re.M)
+    assert match, f"version not found in {manifest}"
+    return match.group(1)
 
 
 def write_m6_config(out_dir_str, port_a, port_b, port_c, mock_port):
@@ -202,10 +210,11 @@ def verify_m6(ev_dir_str, mock_log_str, port_a, port_b, port_c):
     ]
 
     # 1. Multi-port detached start, health gen 1 -> restart gen 2, status, stop
+    expected_ver = _expected_v4_version()
     ha1 = json.loads((ev / "m6-health-a-g1.body").read_text(encoding="utf-8"))
     hb1 = json.loads((ev / "m6-health-b-g1.body").read_text(encoding="utf-8"))
-    assert ha1["version"] == "0.1.0" and ha1["generation"] == 1 and ha1["server_id"] == "srv_a" and ha1["port"] == port_a, ha1
-    assert hb1["version"] == "0.1.0" and hb1["generation"] == 1 and hb1["server_id"] == "srv_b" and hb1["port"] == port_b, hb1
+    assert ha1["version"] == expected_ver and ha1["generation"] == 1 and ha1["server_id"] == "srv_a" and ha1["port"] == port_a, ha1
+    assert hb1["version"] == expected_ver and hb1["generation"] == 1 and hb1["server_id"] == "srv_b" and hb1["port"] == port_b, hb1
     assert ha1["supervisor_pid"] == hb1["supervisor_pid"] and ha1["supervisor_pid"] > 0
 
     st = json.loads((ev / "m6-status.stdout").read_text(encoding="utf-8"))
@@ -307,8 +316,8 @@ def verify_m6(ev_dir_str, mock_log_str, port_a, port_b, port_c):
     hc1 = json.loads((ev / "m7-canary-health-g1.body").read_text(encoding="utf-8"))
     hc2 = json.loads((ev / "m7-canary-health-g2.body").read_text(encoding="utf-8"))
     cst = json.loads((ev / "m7-canary-status.stdout").read_text(encoding="utf-8"))
-    assert hc1["version"] == "0.1.0" and hc1["server_id"] == "srv_canary" and hc1["port"] == port_c and hc1["generation"] == 1, hc1
-    assert hc2["version"] == "0.1.0" and hc2["server_id"] == "srv_canary" and hc2["port"] == port_c and hc2["generation"] == 2, hc2
+    assert hc1["version"] == expected_ver and hc1["server_id"] == "srv_canary" and hc1["port"] == port_c and hc1["generation"] == 1, hc1
+    assert hc2["version"] == expected_ver and hc2["server_id"] == "srv_canary" and hc2["port"] == port_c and hc2["generation"] == 2, hc2
     assert hc2["supervisor_pid"] == hc1["supervisor_pid"], (hc1, hc2)
     assert len(cst.get("listeners", [])) == 1 and cst["listeners"][0]["server_id"] == "srv_canary", cst
 
