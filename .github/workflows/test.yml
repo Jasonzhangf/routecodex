@@ -7,12 +7,6 @@ on:
       - master
   pull_request:
   workflow_dispatch:
-    inputs:
-      full_ci:
-        description: "Run full release-grade V3 verification (verify:ci + red-fixtures + full matrix)"
-        required: false
-        type: boolean
-        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -24,55 +18,6 @@ env:
   CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=lld
 
 jobs:
-  scope:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    outputs:
-      changed: ${{ steps.changed.outputs.changed }}
-      v3: ${{ steps.changed.outputs.v3 }}
-      v3_architecture: ${{ steps.changed.outputs.v3_architecture }}
-      v3_build: ${{ steps.changed.outputs.v3_build }}
-      v3_provider: ${{ steps.changed.outputs.v3_provider }}
-      v3_session: ${{ steps.changed.outputs.v3_session }}
-      v3_debug: ${{ steps.changed.outputs.v3_debug }}
-      v3_router: ${{ steps.changed.outputs.v3_router }}
-      v3_tool: ${{ steps.changed.outputs.v3_tool }}
-      v3_rust: ${{ steps.changed.outputs.v3_rust }}
-      v3_dagpipe: ${{ steps.changed.outputs.v3_dagpipe }}
-      v3_lifecycle_install: ${{ steps.changed.outputs.v3_lifecycle_install }}
-      v3_protocol_matrix: ${{ steps.changed.outputs.v3_protocol_matrix }}
-      v3_red_fixtures: ${{ steps.changed.outputs.v3_red_fixtures }}
-      v3_test_args: ${{ steps.changed.outputs.v3_test_args }}
-      v3_test_run_host: ${{ steps.changed.outputs.v3_test_run_host }}
-      v3_requirement_scripts: ${{ steps.changed.outputs.v3_requirement_scripts }}
-      full_ci: ${{ inputs.full_ci == true }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-      - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: v3/ci
-      - name: CI and Git hook behavior regressions
-        run: sh v3/ci/cargo.sh test --locked
-      - name: Changed-path fast gate and scope classification
-        id: changed
-        env:
-          # Manual dispatch has no push "before". Compare the selected commit to its first parent.
-          ROUTECODEX_GATE_DIFF_BASE: ${{ github.event_name == 'workflow_dispatch' && 'HEAD^' || github.event.pull_request.base.sha || github.event.before }}
-          ROUTECODEX_GATE_DIFF_HEAD: ${{ github.sha }}
-          ROUTECODEX_GATE_REMOTE_NAME: origin
-          ROUTECODEX_GATE_SCOPE_ONLY: '1'
-          ROUTECODEX_GATE_EVENT_NAME: ${{ github.event_name }}
-        run: |
-          ROUTECODEX_GATE_SCOPE_OUTPUT="$GITHUB_OUTPUT" sh v3/ci/cargo.sh run --quiet --locked
-      - name: Scope decision
-        run: |
-          echo "[verify:scope] false scope outputs are SKIPPED_OUT_OF_SCOPE, never PASS"
-
   repo-sanity:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -85,9 +30,6 @@ jobs:
           node-version: 20
           cache: npm
           cache-dependency-path: package-lock.json
-      - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: v3/ci
       - name: Install repo sanity dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Repo sanity (no root junk)
@@ -100,10 +42,6 @@ jobs:
         run: npm run verify:agent-contract-drift
       - name: Agent contract drift red fixtures
         run: npm run test:agent-contract-drift-red-fixtures
-      - name: Build the locked CI consumer before parallel Node tests
-        run: sh v3/ci/cargo.sh build --locked
-      - name: CI scheduling and verdict regressions
-        run: node --test v3/ci/consumer.test.mjs v3/ci/verdict.test.mjs
 
   v4-gates:
     runs-on: ubuntu-latest
@@ -114,324 +52,32 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Check V4 scope
-        id: v4_scope
-        env:
-          FULL_CI: ${{ inputs.full_ci == true }}
-          EVENT_NAME: ${{ github.event_name }}
-          DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          DIFF_HEAD: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          z40="0000000000000000000000000000000000000000"
-          if [[ "${FULL_CI}" == "true" ]]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "[v4-gates] full_ci=true -> run=true"
-            exit 0
-          fi
-          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
-            base="HEAD^"
-          else
-            base="${DIFF_BASE}"
-          fi
-          if [[ -z "${base}" || "${base}" == "${z40}" ]]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "[v4-gates] missing/new diff base -> run=true"
-            exit 0
-          fi
-          if git diff --name-only "${base}" "${DIFF_HEAD}" | grep -Eq '^(v4/|crates/|scripts/v4/|\.github/workflows/test\.yml|\.github/workflows/release\.yml)'; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "[v4-gates] V4-scoped change detected -> run=true"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "[v4-gates] no V4-scoped changes -> SKIPPED_OUT_OF_SCOPE"
-          fi
       - uses: swatinem/rust-cache@v2
-        if: steps.v4_scope.outputs.run == 'true'
         with:
           workspaces: v4
       - name: V4 workspace tests
-        if: steps.v4_scope.outputs.run == 'true'
         run: cargo test --manifest-path v4/Cargo.toml --workspace --lib --bins
       - name: V4 AST gate
-        if: steps.v4_scope.outputs.run == 'true'
         run: cargo run --manifest-path v4/Cargo.toml -p v4-ast-gate -- --root v4
       - name: V4 isolated empirical verification
-        if: steps.v4_scope.outputs.run == 'true'
         run: bash v4/.agents/skills/verify-routecodex-v4/scripts/verify-v4.sh all
 
-  v3-fast-gates:
-    needs: scope
-    if: needs.scope.outputs.v3 == 'true' || needs.scope.outputs.full_ci == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Check legacy V3 workspace presence
-        id: v3_present
-        run: |
-          if [ -f v3/Cargo.toml ] && [ -f v3/package.json ]; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-            echo "[v3-fast-gates] v3/ absent; skipping legacy V3 checks"
-          fi
-      - uses: actions/setup-node@v4
-        if: steps.v3_present.outputs.exists == 'true'
-        with:
-          node-version: 20
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            v3/package-lock.json
-      - uses: swatinem/rust-cache@v2
-        if: steps.v3_present.outputs.exists == 'true' && (needs.scope.outputs.v3 == 'true' || needs.scope.outputs.v3_rust == 'true' || (needs.scope.outputs.v3_build != 'true' && (needs.scope.outputs.v3_provider == 'true' || needs.scope.outputs.v3_session == 'true' || needs.scope.outputs.v3_debug == 'true' || needs.scope.outputs.v3_router == 'true' || needs.scope.outputs.v3_tool == 'true')) || needs.scope.outputs.full_ci == 'true')
-        with:
-          workspaces: v3
-      - name: Install root dependencies
-        if: steps.v3_present.outputs.exists == 'true'
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install V3 dependencies
-        if: steps.v3_present.outputs.exists == 'true'
-        run: npm ci --prefix v3 --ignore-scripts --no-audit --no-fund
-      - name: Fetch Rust dependencies for V3 checks
-        if: steps.v3_present.outputs.exists == 'true' && (needs.scope.outputs.v3 == 'true' || needs.scope.outputs.v3_rust == 'true' || (needs.scope.outputs.v3_build != 'true' && (needs.scope.outputs.v3_provider == 'true' || needs.scope.outputs.v3_session == 'true' || needs.scope.outputs.v3_debug == 'true' || needs.scope.outputs.v3_router == 'true' || needs.scope.outputs.v3_tool == 'true')) || needs.scope.outputs.full_ci == 'true')
-        run: cargo fetch --locked --manifest-path v3/Cargo.toml
-      - name: Fetch Rust dependencies for architecture-scoped V3 checks
-        if: steps.v3_present.outputs.exists == 'true' && needs.scope.outputs.v3_architecture == 'true'
-        run: cargo fetch --locked --manifest-path v3/Cargo.toml
-      - name: V3 WebUI smoke
-        if: ${{ !cancelled() && steps.v3_present.outputs.exists == 'true' && (needs.scope.outputs.v3 == 'true' || needs.scope.outputs.full_ci == 'true') }}
-        run: npm run verify:webui-smoke
-      - name: Fallback and internal policy hardcode gate
-        if: ${{ !cancelled() && steps.v3_present.outputs.exists == 'true' && (needs.scope.outputs.v3 == 'true' || needs.scope.outputs.full_ci == 'true') }}
-        run: npm run verify:fallback-hardcode
-      - name: Requirement scoped scripts
-        if: ${{ !cancelled() && steps.v3_present.outputs.exists == 'true' && needs.scope.outputs.v3_requirement_scripts != '' && needs.scope.outputs.v3_requirement_scripts != 'none' }}
-        env:
-          REQUIREMENT_SCRIPTS: ${{ needs.scope.outputs.v3_requirement_scripts }}
-        run: |
-          read -r -a scripts <<< "$REQUIREMENT_SCRIPTS"
-          for script in "${scripts[@]}"; do
-            npm run "$script"
-          done
-      - name: Rustfmt and Clippy
-        if: ${{ !cancelled() && steps.v3_present.outputs.exists == 'true' && (needs.scope.outputs.v3_rust == 'true' || needs.scope.outputs.full_ci == 'true') }}
-        run: |
-          cargo fmt --manifest-path v3/Cargo.toml --all -- --check
-          CARGO_NET_OFFLINE=true npm --prefix v3 run verify:v3-clippy
-      - name: V3 Responses session admission behavior
-        if: ${{ !cancelled() && steps.v3_present.outputs.exists == 'true' && ((needs.scope.outputs.v3_session == 'true' && needs.scope.outputs.v3_build != 'true') || needs.scope.outputs.full_ci == 'true') }}
-        run: npm run test:v3-responses-session-admission
-      - name: V3 provider action gate
-        if: ${{ !cancelled() && steps.v3_present.outputs.exists == 'true' && ((needs.scope.outputs.v3_provider == 'true' && needs.scope.outputs.v3_build != 'true') || needs.scope.outputs.full_ci == 'true') }}
-        run: npm run test:v3-provider-action-gate
-      - name: V3 5520 duplicate response tool identity
-        if: ${{ !cancelled() && steps.v3_present.outputs.exists == 'true' && ((needs.scope.outputs.v3_tool == 'true' && needs.scope.outputs.v3_build != 'true') || needs.scope.outputs.full_ci == 'true') }}
-        run: npm run test:v3-5520-duplicate-tool-identity
-      - name: V3 debug side-channel contract
-        if: ${{ !cancelled() && steps.v3_present.outputs.exists == 'true' && ((needs.scope.outputs.v3_debug == 'true' && needs.scope.outputs.v3_build != 'true') || needs.scope.outputs.full_ci == 'true') }}
-        run: npm run test:v3-debug-contract
-      - name: V3 route-classifier semantic gate
-        if: ${{ !cancelled() && steps.v3_present.outputs.exists == 'true' && ((needs.scope.outputs.v3_router == 'true' && needs.scope.outputs.v3_build != 'true') || needs.scope.outputs.full_ci == 'true') }}
-        run: npm run test:route-classifier-semantics
-      - name: Cache pinned DAGPipe graph CLI
-        if: ${{ !cancelled() && steps.v3_present.outputs.exists == 'true' && (needs.scope.outputs.v3_architecture == 'true' || needs.scope.outputs.v3_dagpipe == 'true' || needs.scope.outputs.full_ci == 'true') }}
-        id: cache_dagpipe
-        uses: actions/cache@v4
-        with:
-          path: ~/.cargo/bin/pipeline_runtime
-          key: ${{ runner.os }}-dagpipe-b2ef3b323718b2ed142a004e2fdfe24ab4473bc3
-      - name: Install pinned DAGPipe graph CLI
-        if: ${{ !cancelled() && steps.v3_present.outputs.exists == 'true' && (needs.scope.outputs.v3_architecture == 'true' || needs.scope.outputs.v3_dagpipe == 'true' || needs.scope.outputs.full_ci == 'true') && steps.cache_dagpipe.outputs.cache-hit != 'true' }}
-        run: cargo install --git https://github.com/Jasonzhangf/appsdk.git --rev b2ef3b323718b2ed142a004e2fdfe24ab4473bc3 --locked pipeline_runtime
-      - name: V3 architecture CI umbrella
-        if: ${{ !cancelled() && steps.v3_present.outputs.exists == 'true' && (needs.scope.outputs.v3_architecture == 'true' || needs.scope.outputs.v3_dagpipe == 'true' || needs.scope.outputs.full_ci == 'true') }}
-        run: |
-          # The umbrella compiles and runs Rust sub-gates, so resolve every
-          # locked dependency in this job even on a documentation-only scope.
-          cargo fetch --locked --manifest-path v3/Cargo.toml
-          npm run verify:v3-architecture-ci
-      - name: V3 DAGPipe graph governance
-        if: ${{ !cancelled() && steps.v3_present.outputs.exists == 'true' && (needs.scope.outputs.v3_dagpipe == 'true' || needs.scope.outputs.full_ci == 'true') }}
-        run: npm run verify:v3-dagpipe-governance
-      - name: V3 red-fixture regression suite (gate/release scope)
-        if: ${{ !cancelled() && steps.v3_present.outputs.exists == 'true' && (needs.scope.outputs.v3_red_fixtures == 'true' || needs.scope.outputs.full_ci == 'true') }}
-        run: node v3/scripts/verify-red.mjs
-      - name: V3 full verification stack (pre-release / manual full_ci)
-        if: ${{ !cancelled() && steps.v3_present.outputs.exists == 'true' && needs.scope.outputs.full_ci == 'true' }}
-        run: npm --prefix v3 run verify:ci -- --skip-release-build
-
-  test:
-    needs: scope
-    if: needs.scope.outputs.v3_build == 'true' || needs.scope.outputs.full_ci == 'true' || needs.scope.outputs.v3_protocol_matrix == 'true' || needs.scope.outputs.v3_lifecycle_install == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    outputs:
-      matrix_artifact: ${{ steps.upload_matrix.outputs.artifact-id }}
-    env:
-      # Cargo and host defaults also exist on paths that only selected the matrix.
-      RUN_INSTALL_TESTS: ${{ needs.scope.outputs.v3_build == 'true' || needs.scope.outputs.v3_lifecycle_install == 'true' || needs.scope.outputs.full_ci == 'true' }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            v3/package-lock.json
-      - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: v3
-      - name: Install root dependencies
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install V3 dependencies
-        run: npm ci --prefix v3 --ignore-scripts --no-audit --no-fund
-      - name: Fetch Rust dependencies for V3 checks
-        run: cargo fetch --locked --manifest-path v3/Cargo.toml
-      - name: Cache AppSDK sealed WASM chip catalog
-        id: cache_sealed_chips
-        uses: actions/cache@v4
-        with:
-          path: ~/.local/share/appsdk/chips/sealed
-          key: ${{ runner.os }}-appsdk-sealed-2d180b89950ab09b4a8b1b36e195b842fe0a96e2
-      - name: Install AppSDK sealed WASM chip catalog
-        if: steps.cache_sealed_chips.outputs.cache-hit != 'true'
-        env:
-          APPSDK_SEALED_CHIPS_REF: 2d180b89950ab09b4a8b1b36e195b842fe0a96e2
-        run: |
-          set -euo pipefail
-          sealed_root="$HOME/.local/share/appsdk/chips/sealed"
-          checkout="$RUNNER_TEMP/appsdk-sealed-chips"
-          rm -rf "$checkout" "$sealed_root"
-          mkdir -p "$checkout" "$sealed_root"
-          git -C "$checkout" init --quiet
-          git -C "$checkout" remote add origin https://github.com/Jasonzhangf/appsdk.git
-          git -C "$checkout" sparse-checkout init --cone
-          git -C "$checkout" sparse-checkout set chips/sealed
-          git -C "$checkout" fetch --quiet --depth 1 --filter=blob:none origin "$APPSDK_SEALED_CHIPS_REF"
-          git -C "$checkout" checkout --quiet --detach FETCH_HEAD
-          test "$(git -C "$checkout" rev-parse HEAD)" = "$APPSDK_SEALED_CHIPS_REF"
-          cp -R "$checkout/chips/sealed/." "$sealed_root/"
-          node - "$sealed_root" <<'NODE'
-          const { existsSync, readFileSync, statSync } = require('node:fs');
-          const path = require('node:path');
-
-          const root = process.argv[2];
-          const index = JSON.parse(readFileSync(path.join(root, 'index.json'), 'utf8'));
-          const problems = [];
-          let verified = 0;
-          for (const chip of index.chips) {
-            const wasm = path.join(root, chip.wasm_path);
-            const manifest = path.join(root, chip.manifest_path);
-            for (const file of [wasm, manifest]) {
-              if (!existsSync(file)) problems.push(`missing ${path.relative(root, file)}`);
-            }
-            if (!existsSync(wasm)) continue;
-            const bytes = statSync(wasm).size;
-            if (bytes !== chip.wasm_bytes) {
-              problems.push(`${chip.wasm_path}: size ${bytes} != index ${chip.wasm_bytes}`);
-            } else {
-              verified += 1;
-            }
-          }
-          const required = [
-            ['inference-sse-decode-chip', '0.2.0'],
-            ['inference-wire-encode-chip', '0.1.0'],
-            ['inference-wire-encode-chip', '0.2.0'],
-          ];
-          for (const [chipId, version] of required) {
-            if (!index.chips.some((chip) => chip.chip_id === chipId && chip.version === version)) {
-              problems.push(`${chipId}@${version}: absent from index.json`);
-            }
-          }
-          process.stdout.write(
-            `sealed catalog: appsdk_release=${index.appsdk_release} chip_count=${index.chip_count} ` +
-              `verified_wasm=${verified}\n`,
-          );
-          if (problems.length > 0) {
-            process.stderr.write(
-              `sealed catalog incomplete:\n${problems.map((item) => `- ${item}`).join('\n')}\n`,
-            );
-            process.exit(1);
-          }
-          process.stdout.write(
-            'sealed catalog complete: inference-sse-decode-chip@0.2.0, ' +
-              'inference-wire-encode-chip@0.1.0, inference-wire-encode-chip@0.2.0\n',
-          );
-          NODE
-          ls -R "$sealed_root"
-      - name: Build and install direct V3 CLI binary
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/v3/target
-        run: |
-          npm run install:v3
-          npm run fix:cli-shim
-      - name: Empirical public-entry verification
-        if: needs.scope.outputs.v3_build == 'true' || needs.scope.outputs.v3_lifecycle_install == 'true' || needs.scope.outputs.full_ci == 'true'
-        run: npm run verify:empirical
-      - name: Installed V3 protocol live-mock matrix
-        if: needs.scope.outputs.v3_protocol_matrix == 'true' || needs.scope.outputs.full_ci == 'true'
-        id: v3_protocol_matrix
-        run: |
-          node v3/scripts/tests/v3-protocol-live-mock-matrix.mjs \
-            --binary "$HOME/.local/bin/rccv3" \
-            --binary-kind installed \
-            --concurrency 8 \
-            --evidence "$RUNNER_TEMP/v3-installed-protocol-matrix"
-          test -s "$RUNNER_TEMP/v3-installed-protocol-matrix/baseline-report.json"
-      - name: Upload V3 protocol matrix evidence
-        id: upload_matrix
-        if: ${{ !cancelled() && (steps.v3_protocol_matrix.outcome == 'success' || steps.v3_protocol_matrix.outcome == 'failure') }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: v3-installed-protocol-matrix
-          path: ${{ runner.temp }}/v3-installed-protocol-matrix
-          if-no-files-found: error
-      - name: Run scoped tests after install
-        if: env.RUN_INSTALL_TESTS == 'true' && needs.scope.outputs.v3_test_args != '' && needs.scope.outputs.v3_test_args != 'host-only'
-        shell: bash
-        env:
-          V3_TEST_ARGS: ${{ needs.scope.outputs.v3_test_args }}
-          CARGO_TERM_COLOR: never
-          ROUTECODEX_CARGO_TEST_EVIDENCE: '1'
-        run: |
-          read -r -a test_args <<< "$V3_TEST_ARGS"
-          # Captured libtest output keeps each test name and outcome on one line.
-          report="$RUNNER_TEMP/scoped-cargo.log"
-          node v3/scripts/run-v3-cargo-test.mjs "${test_args[@]}" 2>&1 | tee "$report"
-          node v3/scripts/architecture/verify-v3-architecture-docs.mjs --cargo-scope "$V3_TEST_ARGS" "$report"
-      - name: Run host tests after install
-        if: env.RUN_INSTALL_TESTS == 'true' && (needs.scope.outputs.v3_lifecycle_install == 'true' || needs.scope.outputs.v3_test_run_host == 'true' || needs.scope.outputs.full_ci == 'true')
-        run: node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-cli -p routecodex-v3-lifecycle -- --test-threads=1 --nocapture
-      - name: V3 cargo test stack environment regression
-        if: needs.scope.outputs.v3_build == 'true'
-        run: npm --prefix v3 run --silent test:v3-cargo-test-stack-env-regression
-
   summarize:
-    needs: [scope, repo-sanity, v3-fast-gates, test]
+    needs: [repo-sanity, v4-gates]
     if: always()
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-      - name: Download this test job's matrix evidence
-        if: needs.test.outputs.matrix_artifact != ''
-        uses: actions/download-artifact@v4
-        with:
-          artifact-ids: ${{ needs.test.outputs.matrix_artifact }}
-          merge-multiple: true
-          path: ${{ runner.temp }}/matrix-evidence
-      - name: Reconcile applicable jobs and installed protocol cases
-        if: always()
+      - name: Verify required V4 CI jobs succeeded
         env:
-          CI_NEEDS: ${{ toJSON(needs) }}
-        run: node v3/ci/verdict.mjs "$RUNNER_TEMP/matrix-evidence/baseline-report.json"
+          REPO_SANITY_RESULT: ${{ needs.repo-sanity.result }}
+          V4_GATES_RESULT: ${{ needs.v4-gates.result }}
+        run: |
+          set -euo pipefail
+          echo "repo-sanity=${REPO_SANITY_RESULT}"
+          echo "v4-gates=${V4_GATES_RESULT}"
+          if [[ "${REPO_SANITY_RESULT}" != "success" || "${V4_GATES_RESULT}" != "success" ]]; then
+            echo "[ci:summarize] required job did not succeed" >&2
+            exit 1
+          fi
+          echo "[ci:summarize] ok"

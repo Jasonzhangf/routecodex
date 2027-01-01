@@ -101,8 +101,8 @@ for (const script of [
 ]) {
   if (!packageJson.scripts?.[script]) failures.push(`package.json: missing ${script}`);
 }
-if (packageJson.scripts?.['verify:v3-architecture-ci'] !== 'npm --prefix v3 run verify:v3-architecture-ci') {
-  failures.push('package.json: verify:v3-architecture-ci must be a thin V3 dispatcher');
+if (packageJson.scripts?.['verify:empirical'] !== 'bash v4/.agents/skills/verify-routecodex-v4/scripts/verify-v4.sh all') {
+  failures.push('package.json: verify:empirical must dispatch to the V4 isolated empirical verification script');
 }
 
 if (includeGlobal) {

@@ -10,13 +10,10 @@ modules:
   - scripts/architecture/verify-repository-filesystem-governance.mjs
   - scripts/architecture/verify-architecture-mainline-manifest-sync.mjs
   - scripts/tests/repository-filesystem-governance-red-fixtures.mjs
-  - v3/scripts/architecture/verify-v3-contract-map-owner.mjs
-  - v3/scripts/architecture/verify-v3-mainline-manifest-sync.mjs
-  - v3/scripts/architecture/verify-v3-architecture-ci.mjs
   - package.json
-  - v3/package.json
-  - v3/README.md
-  - v3/fixtures
+  - v4/Cargo.toml
+  - v4/AGENTS.md
+  - v4/.appsdk/project.json
   - docs/audits/repository-root-layout-v3-v2-audit.md
   - docs/goals/repository-root-retirement-v4-v3-integration-plan.md
   - .agents/skills/rcc-dev-skills/SKILL.md

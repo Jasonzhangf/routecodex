@@ -14,13 +14,11 @@ case "$current" in
     ;;
 esac
 
-if command -v cargo >/dev/null 2>&1 && test -f v3/ci/cargo.sh && test -f v3/ci/Cargo.toml; then
-  ROUTECODEX_GATE_DIFF_MODE=staged sh v3/ci/cargo.sh run --quiet --locked
-elif command -v cargo >/dev/null 2>&1 && test -f v4/Cargo.toml; then
+if command -v cargo >/dev/null 2>&1 && test -f v4/Cargo.toml; then
   if git diff --cached --name-only --diff-filter=ACDMRT | grep -Eq '^(v4/|crates/)'; then
     cargo check --manifest-path v4/Cargo.toml --workspace --locked --offline
   fi
 else
-  echo "RouteCodex governance: cannot run Git main protection verification (cargo, v3/ci/Cargo.toml, or v4/Cargo.toml missing)." >&2
+  echo "RouteCodex governance: cannot run Git main protection verification (cargo or v4/Cargo.toml missing)." >&2
   exit 1
 fi

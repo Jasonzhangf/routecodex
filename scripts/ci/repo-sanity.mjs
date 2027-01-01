@@ -119,6 +119,7 @@ function checkRootLayout() {
     '.beads',
     'config.toolreason-10000.toml',
     'src',
+    'v3',
   ]);
   const rootEntries = listRootEntries({ includeIgnored: true });
   const unexpected = rootEntries.filter(
@@ -143,9 +144,10 @@ function checkRootLayout() {
 function checkGeneratedRootsIgnored() {
   const generatedPaths = [
     'src/build-info.ts',
-    'v3/.appsdk-prepare.json',
-    'v3/build-contracts',
-    'v3/build-control',
+    'v4/target',
+    'v4/build-control',
+    'v4/.appsdk-control',
+    'v4/artifacts/release',
   ];
   const violations = generatedPaths.filter((entry) => !isIgnoredByGit(entry));
   if (violations.length) {

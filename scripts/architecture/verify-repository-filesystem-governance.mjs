@@ -61,8 +61,8 @@ function verifyRepositoryFilesystemGovernance() {
       'scripts/ci/mempalace-scan-artifact-audit.mjs',
       'scripts/architecture/verify-repository-filesystem-governance.mjs',
       'scripts/tests/repository-filesystem-governance-red-fixtures.mjs',
-      'v3/README.md',
-      'v3/fixtures',
+      'v4/Cargo.toml',
+      'v4/.appsdk/project.json',
       'docs/audits/repository-root-layout-v3-v2-audit.md',
       'docs/goals/repository-root-retirement-v4-v3-integration-plan.md',
     ];
@@ -103,13 +103,17 @@ function verifyRepositoryFilesystemGovernance() {
     failures.push('retired archive root must not exist: deprecated');
   }
 
+  if (fs.existsSync(path.join(repoRoot, 'v3'))) {
+    failures.push('retired V3 workspace must not exist: v3');
+  }
+
   const pendingDeletions = new Set(lines(git(['diff', '--name-only', '--diff-filter=D'])));
   for (const path of lines(git(['diff', '--cached', '--name-only', '--diff-filter=D']))) {
     pendingDeletions.add(path);
   }
   const tracked = lines(git(['ls-files'])).filter((trackedPath) => !pendingDeletions.has(trackedPath));
   const requiredTrackedPaths = [
-    'v3/fixtures/config.p2.toml',
+    'v4/.appsdk/project.json',
   ];
   for (const requiredPath of requiredTrackedPaths) {
     if (!tracked.includes(requiredPath)) failures.push(`required governed source is not tracked: ${requiredPath}`);
@@ -118,6 +122,7 @@ function verifyRepositoryFilesystemGovernance() {
     if (trackedPath.startsWith('dist/')) failures.push(`tracked generated output: ${trackedPath}`);
     if (trackedPath.startsWith('.reasonix/')) failures.push(`tracked deprecated tool state: ${trackedPath}`);
     if (trackedPath === 'samples' || trackedPath.startsWith('samples/')) failures.push(`retired V2 sample surface must not be tracked: ${trackedPath}`);
+    if (trackedPath === 'v3' || trackedPath.startsWith('v3/')) failures.push(`retired V3 workspace must not be tracked: ${trackedPath}`);
     if (trackedPath.startsWith('docs/architecture/backups/')) failures.push(`tracked architecture backup: ${trackedPath}`);
     if (forbiddenActiveV2Directories.some((relativePath) => trackedPath === relativePath || trackedPath.startsWith(`${relativePath}/`))) {
       failures.push(`tracked active V2 path must be archived: ${trackedPath}`);
