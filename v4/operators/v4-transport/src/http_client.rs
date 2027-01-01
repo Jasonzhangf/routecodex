@@ -33,6 +33,16 @@ pub struct ProviderWireRequest {
     pub headers: Vec<(String, String)>,
 }
 
+/// Best-effort usage and completion metadata extracted from a response or SSE stream.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StreamUsageSummary {
+    pub finish_reason: Option<String>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cached_tokens: Option<u64>,
+    pub total_tokens: Option<u64>,
+}
+
 /// Outcome of one upstream provider HTTP attempt (buffered or incremental SSE).
 #[derive(Debug)]
 pub enum ProviderAttemptOutcome {
@@ -46,6 +56,7 @@ pub enum ProviderAttemptOutcome {
         status: u16,
         initial_chunks: Vec<Vec<u8>>,
         rx: tokio::sync::mpsc::Receiver<Result<Vec<u8>, std::io::Error>>,
+        usage_rx: tokio::sync::oneshot::Receiver<StreamUsageSummary>,
     },
     UpstreamHttpError {
         status: u16,

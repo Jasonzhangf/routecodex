@@ -20,7 +20,7 @@ use v4_transport::{
     execute_attempt, ProviderAttemptOutcome, ProviderWireRequest, UpstreamAuthScheme,
 };
 
-use crate::access_log::{emit_access_log, AccessLogEntry};
+use crate::access_log::{emit_access_log, next_req_seq, AccessLogEntry};
 use crate::candidate_plan::{
     effective_residence_timeout_ms, expand_image_candidates, find_interface_override,
     plan_attempt_candidates, success_health_event,
@@ -32,6 +32,7 @@ const IMAGES_PATH: &str = "/v1/images/generations";
 /// Forward `POST /v1/images/generations` to the configured `OpenAiImages` pool.
 pub async fn handle_images_generations(state: Arc<AppState>, mut req_body: Value) -> Response {
     let started = Instant::now();
+    let req_seq = next_req_seq();
     let default_timeout = effective_residence_timeout_ms(&state.server);
     let rotation = state.health_store.next_rotation_index("image");
     let mut excluded: Vec<ProviderId> = Vec::new();
@@ -101,15 +102,25 @@ pub async fn handle_images_generations(state: Arc<AppState>, mut req_body: Value
                 let ev = success_health_event(state.health_store.state(&pid));
                 let _ = state.health_store.apply_event(&pid, ev);
                 emit_access_log(&AccessLogEntry {
+                    event: "completed",
+                    req_seq: Some(req_seq),
                     server_id: state.server.id().as_str(),
                     port: state.server.port(),
                     entry_protocol: "openai-images",
+                    route_pool: Some("image"),
+                    endpoint: Some(IMAGES_PATH),
+                    session_id: None,
                     target_provider: pid.as_str(),
                     target_model: &dispatch.model,
                     key_alias: &dispatch.key_alias,
                     stream: false,
                     status,
                     latency_ms: started.elapsed().as_millis() as u64,
+                    finish_reason: None,
+                    usage_in: None,
+                    usage_out: None,
+                    usage_cached: None,
+                    usage_total: None,
                     error_hint: None,
                 });
                 let code = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
@@ -121,15 +132,25 @@ pub async fn handle_images_generations(state: Arc<AppState>, mut req_body: Value
                 last_err = serde_json::from_str::<Value>(&body)
                     .unwrap_or_else(|_| json!({ "error": { "message": body } }));
                 emit_access_log(&AccessLogEntry {
+                    event: "failed",
+                    req_seq: Some(req_seq),
                     server_id: state.server.id().as_str(),
                     port: state.server.port(),
                     entry_protocol: "openai-images",
+                    route_pool: Some("image"),
+                    endpoint: Some(IMAGES_PATH),
+                    session_id: None,
                     target_provider: pid.as_str(),
                     target_model: &dispatch.model,
                     key_alias: &dispatch.key_alias,
                     stream: false,
                     status,
                     latency_ms: started.elapsed().as_millis() as u64,
+                    finish_reason: None,
+                    usage_in: None,
+                    usage_out: None,
+                    usage_cached: None,
+                    usage_total: None,
                     error_hint: Some(hint.as_str()),
                 });
                 excluded.push(pid);

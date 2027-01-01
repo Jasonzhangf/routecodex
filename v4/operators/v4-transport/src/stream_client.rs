@@ -4,7 +4,7 @@
 
 use crate::http_client::{
     advance_attempt, buffer_response_text, is_sse_response, prepare_authorized_request,
-    release_attempt, ProviderAttemptOutcome, ProviderWireRequest,
+    release_attempt, ProviderAttemptOutcome, ProviderWireRequest, StreamUsageSummary,
 };
 use crate::sse_fold::fold_sse_to_completion_json;
 use futures_util::StreamExt;
@@ -13,6 +13,174 @@ use v4_ontology::sealed::{DispatchAuth, SealedState};
 use v4_ontology::states::{ProviderAttemptEvent, ProviderAttemptState};
 
 const STREAM_CHANNEL_CAPACITY: usize = 32;
+
+#[derive(Debug, Default, Clone)]
+struct StreamUsageAccumulator {
+    finish_reason: Option<String>,
+    input_tokens: Option<u64>,
+    anthropic_input_tokens: Option<u64>,
+    cache_read_tokens: Option<u64>,
+    cache_creation_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    cached_tokens: Option<u64>,
+    total_tokens: Option<u64>,
+}
+
+impl StreamUsageAccumulator {
+    fn observe_value(&mut self, value: &Value) {
+        let usage = value
+            .get("response")
+            .and_then(|r| r.get("usage"))
+            .or_else(|| value.get("message").and_then(|m| m.get("usage")))
+            .or_else(|| value.get("usage"));
+
+        if let Some(u) = usage.filter(|v| v.is_object()) {
+            let has_prompt = u.get("prompt_tokens").and_then(Value::as_u64);
+            let has_cache_read = u.get("cache_read_input_tokens").and_then(Value::as_u64);
+            let has_cache_create = u.get("cache_creation_input_tokens").and_then(Value::as_u64);
+            let is_anthropic_shape = has_prompt.is_none()
+                && (has_cache_read.is_some()
+                    || has_cache_create.is_some()
+                    || value.get("type").and_then(Value::as_str) == Some("message")
+                    || value.get("type").and_then(Value::as_str) == Some("message_start")
+                    || value.get("type").and_then(Value::as_str) == Some("message_delta")
+                    || value.get("message").is_some());
+
+            if let Some(p) = has_prompt {
+                self.input_tokens = Some(p);
+            } else if let Some(inp) = u.get("input_tokens").and_then(Value::as_u64) {
+                if is_anthropic_shape {
+                    self.anthropic_input_tokens = Some(inp);
+                } else {
+                    self.input_tokens = Some(inp);
+                }
+            }
+            if let Some(cr) = has_cache_read {
+                self.cache_read_tokens = Some(cr);
+            }
+            if let Some(cc) = has_cache_create {
+                self.cache_creation_tokens = Some(cc);
+            }
+            if let Some(out) = u
+                .get("completion_tokens")
+                .or_else(|| u.get("output_tokens"))
+                .and_then(Value::as_u64)
+            {
+                self.output_tokens = Some(out);
+            }
+            if let Some(cached) = u
+                .get("prompt_tokens_details")
+                .or_else(|| u.get("input_tokens_details"))
+                .and_then(|d| d.get("cached_tokens"))
+                .and_then(Value::as_u64)
+            {
+                self.cached_tokens = Some(cached);
+            }
+            if let Some(total) = u.get("total_tokens").and_then(Value::as_u64) {
+                self.total_tokens = Some(total);
+            }
+        }
+
+        if let Some(meta) = value.get("usageMetadata").filter(|v| v.is_object()) {
+            if let Some(p) = meta.get("promptTokenCount").and_then(Value::as_u64) {
+                self.input_tokens = Some(p);
+            }
+            if let Some(c) = meta.get("candidatesTokenCount").and_then(Value::as_u64) {
+                self.output_tokens = Some(c);
+            }
+            if let Some(t) = meta.get("totalTokenCount").and_then(Value::as_u64) {
+                self.total_tokens = Some(t);
+            }
+            if let Some(cached) = meta.get("cachedContentTokenCount").and_then(Value::as_u64) {
+                self.cached_tokens = Some(cached);
+            }
+        }
+
+        let finish = value
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(|c| c.get("finish_reason"))
+            .and_then(Value::as_str)
+            .or_else(|| {
+                value
+                    .get("candidates")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.first())
+                    .and_then(|c| c.get("finishReason"))
+                    .and_then(Value::as_str)
+            })
+            .or_else(|| {
+                value
+                    .get("delta")
+                    .and_then(|d| d.get("stop_reason"))
+                    .and_then(Value::as_str)
+            })
+            .or_else(|| value.get("stop_reason").and_then(Value::as_str))
+            .or_else(|| {
+                value
+                    .get("response")
+                    .and_then(|r| {
+                        r.get("incomplete_details")
+                            .and_then(|d| d.get("reason"))
+                            .and_then(Value::as_str)
+                            .or_else(|| r.get("status").and_then(Value::as_str))
+                    })
+                    .filter(|s| matches!(*s, "completed" | "incomplete" | "failed" | "max_output_tokens" | "content_filter"))
+            })
+            .or_else(|| {
+                if value.get("object").and_then(Value::as_str) == Some("response") {
+                    value
+                        .get("incomplete_details")
+                        .and_then(|d| d.get("reason"))
+                        .and_then(Value::as_str)
+                        .or_else(|| value.get("status").and_then(Value::as_str))
+                        .filter(|s| !s.is_empty())
+                } else {
+                    None
+                }
+            });
+        if let Some(reason) = finish.map(str::trim).filter(|s| !s.is_empty()) {
+            self.finish_reason = Some(reason.to_owned());
+        }
+    }
+
+    fn finish(&self) -> StreamUsageSummary {
+        let uses_anthropic_split = self.input_tokens.is_none()
+            && (self.anthropic_input_tokens.is_some()
+                || self.cache_read_tokens.is_some()
+                || self.cache_creation_tokens.is_some());
+        let (input_tokens, cached_tokens) = if uses_anthropic_split {
+            let eff_in = self.anthropic_input_tokens.map(|uncached| {
+                uncached
+                    .saturating_add(self.cache_read_tokens.unwrap_or(0))
+                    .saturating_add(self.cache_creation_tokens.unwrap_or(0))
+            });
+            (eff_in, self.cache_read_tokens)
+        } else {
+            (self.input_tokens, self.cached_tokens)
+        };
+        let total_tokens = self.total_tokens.or_else(|| match (input_tokens, self.output_tokens) {
+            (Some(i), Some(o)) => Some(i.saturating_add(o)),
+            _ => None,
+        });
+        StreamUsageSummary {
+            finish_reason: self.finish_reason.clone(),
+            input_tokens,
+            output_tokens: self.output_tokens,
+            cached_tokens,
+            total_tokens,
+        }
+    }
+}
+
+/// Extract usage and finish metadata from a buffered OpenAI Chat, Responses,
+/// Anthropic Messages, or Gemini JSON response.
+pub fn extract_usage_from_value(value: &Value) -> StreamUsageSummary {
+    let mut acc = StreamUsageAccumulator::default();
+    acc.observe_value(value);
+    acc.finish()
+}
 
 fn has_non_empty_str(obj: &Value, key: &str) -> bool {
     obj.get(key)
@@ -167,9 +335,11 @@ pub fn is_deliverable_sse_chunk(event_name: Option<&str>, chunk: &Value) -> bool
     }
 }
 
-/// Update SSE event tracking with one line and return true if it carries
-/// deliverable non-`[DONE]` JSON payload.
-pub fn detect_deliverable_sse_line(current_event: &mut Option<String>, line: &str) -> bool {
+fn observe_sse_line(
+    current_event: &mut Option<String>,
+    usage_acc: Option<&mut StreamUsageAccumulator>,
+    line: &str,
+) -> bool {
     let trimmed = line.trim();
     if trimmed.is_empty() {
         *current_event = None;
@@ -192,18 +362,28 @@ pub fn detect_deliverable_sse_line(current_event: &mut Option<String>, line: &st
     let Ok(chunk) = serde_json::from_str::<Value>(payload) else {
         return false;
     };
+    if let Some(acc) = usage_acc {
+        acc.observe_value(&chunk);
+    }
     is_deliverable_sse_chunk(current_event.as_deref(), &chunk)
+}
+
+/// Update SSE event tracking with one line and return true if it carries
+/// deliverable non-`[DONE]` JSON payload.
+pub fn detect_deliverable_sse_line(current_event: &mut Option<String>, line: &str) -> bool {
+    observe_sse_line(current_event, None, line)
 }
 
 fn scan_complete_sse_lines(
     pending: &mut Vec<u8>,
     current_event: &mut Option<String>,
+    usage_acc: &mut StreamUsageAccumulator,
 ) -> bool {
     let mut found = false;
     while let Some(pos) = pending.iter().position(|&b| b == b'\n') {
         let line_bytes: Vec<u8> = pending.drain(..=pos).collect();
         if let Ok(text) = std::str::from_utf8(&line_bytes) {
-            if detect_deliverable_sse_line(current_event, text) {
+            if observe_sse_line(current_event, Some(usage_acc), text) {
                 found = true;
             }
         }
@@ -300,6 +480,7 @@ pub async fn execute_streaming_attempt(
     let mut initial_chunks: Vec<Vec<u8>> = Vec::new();
     let mut pending: Vec<u8> = Vec::new();
     let mut current_event: Option<String> = None;
+    let mut usage_acc = StreamUsageAccumulator::default();
 
     while let Some(next_item) = stream.next().await {
         let piece = match next_item {
@@ -310,16 +491,23 @@ pub async fn execute_streaming_attempt(
         };
         pending.extend_from_slice(&piece);
         initial_chunks.push(piece);
-        if scan_complete_sse_lines(&mut pending, &mut current_event) {
+        if scan_complete_sse_lines(&mut pending, &mut current_event, &mut usage_acc) {
             let state_ok = match advance_attempt(state, ProviderAttemptEvent::ReceiveSuccess) {
                 Ok(next) => next,
                 Err(msg) => return ProviderAttemptOutcome::TransportError { message: msg },
             };
             let (tx, rx) = tokio::sync::mpsc::channel(STREAM_CHANNEL_CAPACITY);
+            let (usage_tx, usage_rx) = tokio::sync::oneshot::channel();
             tokio::spawn(async move {
                 while let Some(chunk_res) = stream.next().await {
                     match chunk_res {
                         Ok(bytes) => {
+                            pending.extend_from_slice(&bytes);
+                            let _ = scan_complete_sse_lines(
+                                &mut pending,
+                                &mut current_event,
+                                &mut usage_acc,
+                            );
                             if tx.send(Ok(bytes.to_vec())).await.is_err() {
                                 break;
                             }
@@ -332,12 +520,19 @@ pub async fn execute_streaming_attempt(
                         }
                     }
                 }
+                if !pending.is_empty() {
+                    if let Ok(tail) = std::str::from_utf8(&pending) {
+                        let _ = observe_sse_line(&mut current_event, Some(&mut usage_acc), tail);
+                    }
+                }
+                let _ = usage_tx.send(usage_acc.finish());
                 release_attempt(state_ok);
             });
             return ProviderAttemptOutcome::StreamingSuccess {
                 status,
                 initial_chunks,
                 rx,
+                usage_rx,
             };
         }
     }

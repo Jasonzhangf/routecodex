@@ -38,11 +38,12 @@ use v4_router::{
     RouteSelectOutcome, DEFAULT_ROUTER_SELECT_POLICY,
 };
 use v4_transport::{
-    execute_attempt, execute_streaming_attempt, resolve_static_credential_for_provider,
-    ProviderAttemptOutcome, ProviderWireRequest,
+    execute_attempt, execute_streaming_attempt, extract_usage_from_value,
+    resolve_static_credential_for_provider, ProviderAttemptOutcome, ProviderWireRequest,
+    StreamUsageSummary,
 };
 
-use crate::access_log::{emit_access_log, sanitize_error_hint, AccessLogEntry};
+use crate::access_log::{emit_access_log, next_req_seq, sanitize_error_hint, AccessLogEntry};
 use crate::candidate_plan::{
     auth_scheme_for_protocol, classify_route, effective_residence_timeout_ms, expand_all_tiers,
     extract_session_key, find_interface_override, has_remaining_after, is_content_policy_403,
@@ -420,17 +421,54 @@ fn exhausted_reason() -> String {
     }
 }
 
+fn endpoint_for_protocol(proto: WireProtocol) -> &'static str {
+    match proto {
+        WireProtocol::OpenAiChat => "/v1/chat/completions",
+        WireProtocol::OpenAiResponses => "/v1/responses",
+        WireProtocol::AnthropicMessages => "/v1/messages",
+        WireProtocol::GeminiChat => "/v1beta/models",
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-fn log_attempt(
-    state: &AppState, entry_protocol: WireProtocol, provider_id: &ProviderId,
-    model: &str, key_alias: &str, stream: bool, status: u16, started: Instant,
+fn log_event(
+    event: &str,
+    req_seq: u64,
+    server_id: &str,
+    port: u16,
+    entry_protocol: WireProtocol,
+    route_pool: &str,
+    session_id: Option<&str>,
+    provider_id: &str,
+    model: &str,
+    key_alias: &str,
+    stream: bool,
+    status: u16,
+    started: Instant,
+    usage: Option<&StreamUsageSummary>,
     error_hint: Option<&str>,
 ) {
     emit_access_log(&AccessLogEntry {
-        server_id: state.server.id().as_str(), port: state.server.port(),
-        entry_protocol: entry_protocol.as_str(), target_provider: provider_id.as_str(),
-        target_model: model, key_alias, stream, status,
-        latency_ms: started.elapsed().as_millis() as u64, error_hint,
+        event,
+        req_seq: Some(req_seq),
+        server_id,
+        port,
+        entry_protocol: entry_protocol.as_str(),
+        route_pool: Some(route_pool),
+        endpoint: Some(endpoint_for_protocol(entry_protocol)),
+        session_id,
+        target_provider: provider_id,
+        target_model: model,
+        key_alias,
+        stream,
+        status,
+        latency_ms: started.elapsed().as_millis() as u64,
+        finish_reason: usage.and_then(|u| u.finish_reason.as_deref()),
+        usage_in: usage.and_then(|u| u.input_tokens),
+        usage_out: usage.and_then(|u| u.output_tokens),
+        usage_cached: usage.and_then(|u| u.cached_tokens),
+        usage_total: usage.and_then(|u| u.total_tokens),
+        error_hint,
     });
 }
 
@@ -444,6 +482,7 @@ pub async fn handle_proxy_request_with_session(
     header_session_id: Option<String>,
 ) -> DriverOutcome {
     let started = Instant::now();
+    let req_seq = next_req_seq();
     let default_timeout_ms = effective_residence_timeout_ms(&state.server);
     let want_stream = force_stream
         .unwrap_or_else(|| req_body.get("stream").and_then(Value::as_bool).unwrap_or(false));
@@ -547,6 +586,12 @@ pub async fn handle_proxy_request_with_session(
         let direct_stream = is_direct_streaming_eligible(
             entry_protocol, target_protocol, want_stream, upstream_stream, compat_profile.as_deref(),
         );
+        log_event(
+            "route_selected", req_seq, state.server.id().as_str(), state.server.port(),
+            entry_protocol, &classified.primary_pool, session_key.as_deref(),
+            provider_id.as_str(), &effective_model, &dispatch.key_alias,
+            direct_stream || want_stream, 0, started, None, None,
+        );
         let attempt_res = if direct_stream {
             execute_streaming_attempt(dispatch.auth, wire_req).await
         } else {
@@ -554,18 +599,34 @@ pub async fn handle_proxy_request_with_session(
         };
 
         let error_facts = match attempt_res {
-            ProviderAttemptOutcome::StreamingSuccess { status, initial_chunks, rx } => {
+            ProviderAttemptOutcome::StreamingSuccess { status, initial_chunks, rx, usage_rx } => {
                 let ok_ev = success_health_event(state.health_store.state(&provider_id));
                 let _ = state.health_store.apply_event(&provider_id, ok_ev);
                 if let Some(sk) = session_key.as_deref() {
                     state.health_store.pin_route(sk, provider_id.clone(), effective_model.clone(), dispatch.key_alias.clone());
                 }
-                log_attempt(&state, entry_protocol, &provider_id, &effective_model, &dispatch.key_alias, true, status, started, None);
+                let srv_id = state.server.id().as_str().to_owned();
+                let srv_port = state.server.port();
+                let pool_owned = classified.primary_pool.clone();
+                let session_owned = session_key.clone();
+                let prov_owned = provider_id.as_str().to_owned();
+                let model_owned = effective_model.clone();
+                let key_owned = dispatch.key_alias.clone();
+                tokio::spawn(async move {
+                    let usage = usage_rx.await.unwrap_or_default();
+                    log_event(
+                        "completed", req_seq, &srv_id, srv_port,
+                        entry_protocol, &pool_owned, session_owned.as_deref(),
+                        &prov_owned, &model_owned, &key_owned,
+                        true, status, started, Some(&usage), None,
+                    );
+                });
                 let _ = step_exec(exec_state, RequestExecutionEvent::Commit)
                     .and_then(|s| step_exec(s, RequestExecutionEvent::Finish));
                 return DriverOutcome::StreamingSse { status, initial_chunks, rx };
             }
             ProviderAttemptOutcome::BufferedSuccess { body, folded_from_sse, .. } => {
+                let usage = extract_usage_from_value(&body);
                 let is_incomplete = body.get("status").and_then(Value::as_str) == Some("incomplete");
                 let model = requested_model.as_deref().unwrap_or(effective_model.as_str());
                 let pipe_outcome = if is_incomplete {
@@ -584,7 +645,12 @@ pub async fn handle_proxy_request_with_session(
                             state.health_store.pin_route(sk, provider_id.clone(), effective_model.clone(), dispatch.key_alias.clone());
                         }
                         store_continuation_snapshot(&state, history_items, &outcome);
-                        log_attempt(&state, entry_protocol, &provider_id, &effective_model, &dispatch.key_alias, want_stream, 200, started, None);
+                        log_event(
+                            "completed", req_seq, state.server.id().as_str(), state.server.port(),
+                            entry_protocol, &classified.primary_pool, session_key.as_deref(),
+                            provider_id.as_str(), &effective_model, &dispatch.key_alias,
+                            want_stream, 200, started, Some(&usage), None,
+                        );
                         let _ = step_exec(exec_state, RequestExecutionEvent::Commit)
                             .and_then(|s| step_exec(s, RequestExecutionEvent::Finish));
                         return outcome;
@@ -610,7 +676,12 @@ pub async fn handle_proxy_request_with_session(
                                 continue;
                             }
                         }
-                        log_attempt(&state, entry_protocol, &provider_id, &effective_model, &dispatch.key_alias, want_stream, 502, started, Some("EMPTY_MODEL_RESPONSE"));
+                        log_event(
+                            "failed", req_seq, state.server.id().as_str(), state.server.port(),
+                            entry_protocol, &classified.primary_pool, session_key.as_deref(),
+                            provider_id.as_str(), &effective_model, &dispatch.key_alias,
+                            want_stream, 502, started, None, Some("EMPTY_MODEL_RESPONSE"),
+                        );
                         ErrorSourceFacts {
                             kind: ErrorSourceKind::EmptyResponse502, status: Some(502),
                             has_remaining_candidate: has_remaining, provider_id: Some(provider_id),
@@ -621,7 +692,12 @@ pub async fn handle_proxy_request_with_session(
             }
             ProviderAttemptOutcome::UpstreamHttpError { status, body } => {
                 let hint = sanitize_error_hint(&body);
-                log_attempt(&state, entry_protocol, &provider_id, &effective_model, &dispatch.key_alias, want_stream, status, started, Some(hint.as_str()));
+                log_event(
+                    "failed", req_seq, state.server.id().as_str(), state.server.port(),
+                    entry_protocol, &classified.primary_pool, session_key.as_deref(),
+                    provider_id.as_str(), &effective_model, &dispatch.key_alias,
+                    want_stream, status, started, None, Some(hint.as_str()),
+                );
                 if status == 404 {
                     state.health_store.mark_model_unavailable(&provider_id, &effective_model, 300_000);
                     failed_models.push((provider_id.clone(), effective_model.clone()));
@@ -669,7 +745,12 @@ pub async fn handle_proxy_request_with_session(
             }
             ProviderAttemptOutcome::TransportError { message } => {
                 let hint = sanitize_error_hint(&message);
-                log_attempt(&state, entry_protocol, &provider_id, &effective_model, &dispatch.key_alias, want_stream, 502, started, Some(hint.as_str()));
+                log_event(
+                    "failed", req_seq, state.server.id().as_str(), state.server.port(),
+                    entry_protocol, &classified.primary_pool, session_key.as_deref(),
+                    provider_id.as_str(), &effective_model, &dispatch.key_alias,
+                    want_stream, 502, started, None, Some(hint.as_str()),
+                );
                 transport_facts(has_remaining, provider_id)
             }
         };
