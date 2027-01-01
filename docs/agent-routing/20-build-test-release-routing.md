@@ -35,7 +35,7 @@ bash v4/.agents/skills/verify-routecodex-v4/scripts/verify-v4.sh all
 1. GitHub Releases（主渠道）：
    - 工作流：[`.github/workflows/release.yml`](../../.github/workflows/release.yml)（`workflow_dispatch` 手动触发，支持 `tag` 入参，默认 `v<v4-runtime version>`）。
    - 版本真源：`v4/skeleton/v4-runtime/Cargo.toml` 的 `[package].version`（`pack-release.sh` 与 `release.yml` 共同读取此字段；同步更新各成员 `Cargo.toml`、`crates/appsdk-table-engine/Cargo.toml`、`package.json` 与 `package-lock.json`）。
-   - 双平台矩阵：`ubuntu-latest`（`linux-x86_64`）与 `macos-14`（`darwin-arm64`）分别跑完 `repo-sanity`、`cargo test`、`v4-ast-gate`、`verify-v4.sh all` 与 `pack-release.sh`，最后由 `publish` job 校验 tag/Release 不重复并上传 `.tar.gz` 与 `.sha256`。
+   - 双平台矩阵：`ubuntu-latest`（`linux-x86_64`）与 `macos-latest`（`darwin-arm64`）分别跑完 `repo-sanity`、`cargo test`、`v4-ast-gate`、`verify-v4.sh all` 与 `pack-release.sh`，最后由 `publish` job 校验 tag/Release 不重复并上传 `.tar.gz` 与 `.sha256`。
    - 触发命令：`gh workflow run release.yml --repo Jasonzhangf/routecodex --ref main -f tag=v0.91.0`。
 2. Rust Git 渠道（立即可用）：
    - 用户可直接通过 `cargo install --git https://github.com/Jasonzhangf/routecodex.git --tag v<version> v4-runtime` 安装 `rccv4`。
