@@ -45,11 +45,12 @@ use v4_transport::{
 
 use crate::access_log::{emit_access_log, next_req_seq, sanitize_error_hint, AccessLogEntry};
 use crate::candidate_plan::{
-    auth_scheme_for_protocol, classify_route, effective_residence_timeout_ms, expand_all_tiers,
-    extract_session_key, find_interface_override, has_remaining_after, is_content_policy_403,
-    is_direct_streaming_eligible, next_failover_model, ordered_pool_names,
-    plan_attempt_candidates, provider_has_healthy_sibling_key, resolve_effective_target_for_entry,
-    should_stream_upstream, success_health_event,
+    auth_scheme_for_protocol, classify_route, effective_residence_timeout_ms,
+    expand_all_tiers_with_context, extract_session_key, find_interface_override,
+    has_remaining_after, is_content_policy_403, is_direct_streaming_eligible, is_turn_limit_400,
+    next_failover_model, ordered_pool_names, plan_attempt_candidates,
+    provider_has_healthy_sibling_key, resolve_effective_target_for_entry, should_stream_upstream,
+    success_health_event,
 };
 use crate::continuation_store::ContinuationStore;
 use crate::slot_store::{acquire_provider_slot, SlotStore};
@@ -526,6 +527,12 @@ pub async fn handle_proxy_request_with_context(
         Err(reason) => return abort_outcome(exec_state, reason),
     };
     let ordered_pools = ordered_pool_names(&classified);
+    let estimated_turns =
+        v4_router::estimate_request_turns(entry_protocol.as_str(), &effective_req_body);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
     let rotation_cursor = state.health_store.next_rotation_index(&classified.primary_pool);
     let mut excluded_providers: Vec<ProviderId> = Vec::new();
     let mut failed_models: Vec<(ProviderId, String)> = Vec::new();
@@ -533,8 +540,9 @@ pub async fn handle_proxy_request_with_context(
     let mut refill_count: u8 = 0;
 
     for _ in 0..MAX_ATTEMPTS {
-        let tiers = expand_all_tiers(
+        let tiers = expand_all_tiers_with_context(
             &state.manifest, &state.server, &state.health_store, &ordered_pools,
+            estimated_turns, now_ms,
         );
         let pinned = session_key.as_deref().and_then(|sk| state.health_store.pinned_route(sk));
         let (attempt_candidates, effective_vision) = plan_attempt_candidates(
@@ -763,7 +771,7 @@ pub async fn handle_proxy_request_with_context(
                         };
                         continue;
                     }
-                } else if is_content_policy_403(status, &body) {
+                } else if is_content_policy_403(status, &body) || is_turn_limit_400(status, &body) {
                     if has_remaining {
                         apply_recovery_directive(&state, &mut excluded_providers, Some(provider_id), None, session_key.as_deref());
                         exec_state = match retry_route(exec_state) {

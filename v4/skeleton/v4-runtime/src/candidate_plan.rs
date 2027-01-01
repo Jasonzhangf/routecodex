@@ -12,8 +12,10 @@ use v4_config::{
 use v4_ontology::sealed::ProviderId;
 use v4_protocol::WireProtocol;
 use v4_router::{
-    v4_router_classify_route_circuit, CandidateSpec, HealthStore, ProviderHealthEvent,
-    ProviderHealthState, RouteClassifyInput, RouteClassifyOutput, DEFAULT_ROUTE_CLASSIFY_POLICY,
+    v4_router_classify_route_circuit, v4_router_turn_window_circuit, CandidateSpec, HealthStore,
+    ProviderHealthEvent, ProviderHealthState, RouteClassifyInput, RouteClassifyOutput,
+    TurnWindowDecision, TurnWindowInput, TurnWindowOutcome, DEFAULT_ROUTE_CLASSIFY_POLICY,
+    DEFAULT_TURN_WINDOW_POLICY,
 };
 use v4_transport::UpstreamAuthScheme;
 
@@ -152,6 +154,8 @@ fn expand_member_filtered(
     health: &HealthStore,
     member: &CompiledRouteMember,
     want_images: bool,
+    estimated_turns: u64,
+    now_ms: u64,
 ) -> Vec<ExpandedCandidate> {
     let pid = member.provider_id();
     let model = member.model();
@@ -171,6 +175,43 @@ fn expand_member_filtered(
                 |eff_model| {
                     let vision = provider.model_supports_vision(eff_model);
                     let entries = provider.auth_entries();
+                    let rot = provider.account_rotation();
+                    let turn_limit = mux::mux2_owned(
+                        want_images,
+                        None,
+                        provider.model_turn_limit(eff_model),
+                    );
+                    let window_outcome = v4_router_turn_window_circuit()
+                        .run(
+                            &DEFAULT_TURN_WINDOW_POLICY,
+                            TurnWindowInput {
+                                estimated_turns,
+                                turn_limit,
+                                rotation_members: rot.map(|r| r.members().to_vec()).unwrap_or_default(),
+                                period_ms: rot.map_or(0, |r| r.period_ms()),
+                                active_size: rot.map_or(0, |r| r.active_size()),
+                                now_ms,
+                            },
+                        )
+                        .unwrap_or(TurnWindowOutcome {
+                            decision: TurnWindowDecision::AllowAllKeys,
+                            active_members: Vec::new(),
+                        });
+                    let is_excluded = cmp::eq(window_outcome.decision, TurnWindowDecision::ExcludeOverTurnLimit);
+                    let healthy_entries: Vec<_> = entries
+                        .iter()
+                        .filter(|entry| logic::not(health.is_key_cooling_down(pid, entry.alias())))
+                        .collect();
+                    let in_window: Vec<_> = healthy_entries
+                        .iter()
+                        .copied()
+                        .filter(|e| any_match(&window_outcome.active_members, |a| cmp::eq(a.as_str(), e.alias())))
+                        .collect();
+                    let use_window = logic::and(
+                        cmp::eq(window_outcome.decision, TurnWindowDecision::AllowActiveWindow),
+                        logic::not(in_window.is_empty()),
+                    );
+                    let windowed_entries = mux::mux2_owned(use_window, in_window, healthy_entries);
                     let single = || {
                         mux::mux2_owned(
                             health.is_key_cooling_down(pid, ""),
@@ -187,12 +228,11 @@ fn expand_member_filtered(
                             }],
                         )
                     };
-                    mux::mux2_owned(
+                    let candidates = mux::mux2_owned(
                         entries.is_empty(),
                         single(),
-                        entries
-                            .iter()
-                            .filter(|entry| logic::not(health.is_key_cooling_down(pid, entry.alias())))
+                        windowed_entries
+                            .into_iter()
                             .map(|entry| ExpandedCandidate {
                                 spec: CandidateSpec::new(
                                     pid.clone(),
@@ -204,7 +244,8 @@ fn expand_member_filtered(
                                 interface: iface.clone(),
                             })
                             .collect(),
-                    )
+                    );
+                    mux::mux2_owned(is_excluded, Vec::new(), candidates)
                 },
                 Vec::new,
             );
@@ -269,15 +310,44 @@ fn expand_tier_list(
     health: &HealthStore,
     tiers: &[Vec<CompiledRouteMember>],
     want_images: bool,
+    estimated_turns: u64,
+    now_ms: u64,
 ) -> Vec<Vec<ExpandedCandidate>> {
     tiers
         .iter()
         .map(|tier| {
             tier.iter()
-                .flat_map(|m| expand_member_filtered(manifest, health, m, want_images))
+                .flat_map(|m| {
+                    expand_member_filtered(manifest, health, m, want_images, estimated_turns, now_ms)
+                })
                 .collect::<Vec<_>>()
         })
         .filter(|expanded| logic::not(expanded.is_empty()))
+        .collect()
+}
+
+/// Expand all configured route pools and tiers into candidate lists preserving tier priority,
+/// applying per-model `exclude_at_estimated_turns` and `account_rotation` windows.
+pub fn expand_all_tiers_with_context(
+    manifest: &ConfigManifest,
+    server: &CompiledServer,
+    health: &HealthStore,
+    pools: &[String],
+    estimated_turns: u64,
+    now_ms: u64,
+) -> Vec<Vec<ExpandedCandidate>> {
+    pools
+        .iter()
+        .flat_map(|pool| {
+            expand_tier_list(
+                manifest,
+                health,
+                server.pool_tiers(pool).unwrap_or(&[]),
+                false,
+                estimated_turns,
+                now_ms,
+            )
+        })
         .collect()
 }
 
@@ -288,17 +358,7 @@ pub fn expand_all_tiers(
     health: &HealthStore,
     pools: &[String],
 ) -> Vec<Vec<ExpandedCandidate>> {
-    pools
-        .iter()
-        .flat_map(|pool| {
-            expand_tier_list(
-                manifest,
-                health,
-                server.pool_tiers(pool).unwrap_or(&[]),
-                false,
-            )
-        })
-        .collect()
+    expand_all_tiers_with_context(manifest, server, health, pools, 0, 0)
 }
 
 /// Expand the configured `image` pool members whose effective protocol is `OpenAiImages`.
@@ -312,6 +372,8 @@ pub fn expand_image_candidates(
         health,
         server.pool_tiers("image").unwrap_or(&[]),
         true,
+        0,
+        0,
     )
 }
 
@@ -422,6 +484,16 @@ pub fn is_content_policy_403(status: u16, body: &str) -> bool {
         lower.contains(*marker)
     });
     logic::and(cmp::eq(status, 403), hit)
+}
+
+/// Return true when an HTTP 400 body signals a session turn-limit rejection
+/// so callers fail over health-neutrally to the next provider.
+pub fn is_turn_limit_400(status: u16, body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    logic::and(
+        cmp::eq(status, 400),
+        lower.contains("session_turn_limit_exceeded"),
+    )
 }
 
 /// Check whether a provider health state permits dispatching new attempts.
@@ -845,5 +917,58 @@ tiers = [[{ provider = "multi", model = "m1" }]]
         )
         .expect("chat iface");
         assert_eq!((pc, uc.as_str()), (WireProtocol::OpenAiChat, "https://example.invalid/chat/v1"));
+    }
+
+    #[test]
+    fn turn_limit_exclusion_and_rotation_window_filter_candidates() {
+        let toml = r#"
+version = 2
+[providers.rot]
+protocol = "openai-responses"
+base_url = "https://example.invalid/rot/v1"
+[providers.rot.models.m1]
+exclude_at_estimated_turns = 95
+[providers.rot.v3.account_rotation]
+members = ["k1", "k2", "k3"]
+period_ms = 1000
+active_size = 1
+[providers.rot.auth]
+type = "api_key"
+[[providers.rot.auth.entries]]
+alias = "k1"
+api_key = "sk-1"
+[[providers.rot.auth.entries]]
+alias = "k2"
+api_key = "sk-2"
+[[providers.rot.auth.entries]]
+alias = "k3"
+api_key = "sk-3"
+[servers.s1]
+enabled = true
+bind = "127.0.0.1"
+port = 15301
+endpoints = ["openai-responses"]
+[servers.s1.routes.default]
+tiers = [[{ provider = "rot", model = "m1" }]]
+"#;
+        let manifest = compile_manifest(toml);
+        let pid = ProviderId::parse("rot").expect("pid");
+        let srv = manifest.server(&v4_ontology::sealed::ServerId::parse("s1").expect("sid")).expect("s1");
+        let health = HealthStore::new();
+        let pools = vec!["default".to_owned()];
+
+        let w1 = expand_all_tiers_with_context(&manifest, srv, &health, &pools, 10, 1_500);
+        assert_eq!(w1[0].len(), 1);
+        assert_eq!(w1[0][0].spec.key_alias, "k2");
+
+        health.mark_key_cooldown(&pid, "k2", 60_000);
+        let fallback = expand_all_tiers_with_context(&manifest, srv, &health, &pools, 10, 1_500);
+        assert_eq!(fallback[0].len(), 2, "falls back to healthy keys outside window");
+
+        let excluded = expand_all_tiers_with_context(&manifest, srv, &health, &pools, 95, 1_500);
+        assert!(excluded.is_empty(), "excluded at estimated_turns >= 95");
+
+        assert!(is_turn_limit_400(400, r#"{"error":{"code":"session_turn_limit_exceeded"}}"#));
+        assert!(!is_turn_limit_400(403, r#"{"error":{"code":"session_turn_limit_exceeded"}}"#));
     }
 }

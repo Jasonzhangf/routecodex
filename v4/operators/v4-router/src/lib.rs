@@ -9,6 +9,7 @@
 pub mod classify_circuit;
 pub mod concurrency_circuit;
 pub mod health_store;
+pub mod rotation_circuit;
 pub mod select_circuit;
 
 pub use classify_circuit::{
@@ -20,6 +21,10 @@ pub use concurrency_circuit::{
     v4_router_concurrency_admit_circuit, AdmitDecision, ConcurrencyAdmitInput,
     ConcurrencyAdmitOutcome, V4ConcurrencyAdmitColdPolicy, CONCURRENCY_ADMIT_PLA,
     DEFAULT_CONCURRENCY_ADMIT_POLICY,
+};
+pub use rotation_circuit::{
+    estimate_request_turns, v4_router_turn_window_circuit, TurnWindowDecision, TurnWindowInput,
+    TurnWindowOutcome, V4TurnWindowColdPolicy, DEFAULT_TURN_WINDOW_POLICY, TURN_WINDOW_FILTER_PLA,
 };
 pub use health_store::{HealthStore, DEFAULT_COOLDOWN_MS};
 pub use select_circuit::{
@@ -470,6 +475,109 @@ mod tests {
                 backoff_ladder_ms: vec![],
             }),
             ConcurrencyAdmitOutcome::WaitBackoff { wait_ms: 250 }
+        );
+    }
+
+    #[test]
+    fn turn_window_circuit_covers_exclusion_wrapping_window_and_turn_estimator() {
+        let circuit = v4_router_turn_window_circuit();
+        let run = |inp: TurnWindowInput| {
+            circuit
+                .run(&DEFAULT_TURN_WINDOW_POLICY, inp)
+                .expect("turn window circuit succeeds")
+        };
+
+        assert_eq!(
+            run(TurnWindowInput {
+                estimated_turns: 95,
+                turn_limit: Some(95),
+                rotation_members: vec!["k1".into(), "k2".into()],
+                period_ms: 1_000,
+                active_size: 1,
+                now_ms: 0,
+            }),
+            TurnWindowOutcome {
+                decision: TurnWindowDecision::ExcludeOverTurnLimit,
+                active_members: vec![],
+            }
+        );
+        assert_eq!(
+            run(TurnWindowInput {
+                estimated_turns: 10,
+                turn_limit: None,
+                rotation_members: vec![],
+                period_ms: 1_000,
+                active_size: 1,
+                now_ms: 0,
+            }),
+            TurnWindowOutcome {
+                decision: TurnWindowDecision::AllowAllKeys,
+                active_members: vec![],
+            }
+        );
+        assert_eq!(
+            run(TurnWindowInput {
+                estimated_turns: 10,
+                turn_limit: Some(95),
+                rotation_members: vec![],
+                period_ms: 1_000,
+                active_size: 0,
+                now_ms: 0,
+            }),
+            TurnWindowOutcome {
+                decision: TurnWindowDecision::AllowAllKeys,
+                active_members: vec![],
+            }
+        );
+        assert_eq!(
+            run(TurnWindowInput {
+                estimated_turns: 10,
+                turn_limit: Some(95),
+                rotation_members: vec!["k1".into(), "k2".into(), "k3".into()],
+                period_ms: 1_000,
+                active_size: 2,
+                now_ms: 2_500,
+            }),
+            TurnWindowOutcome {
+                decision: TurnWindowDecision::AllowActiveWindow,
+                active_members: vec!["k3".into(), "k1".into()],
+            }
+        );
+        assert_eq!(
+            run(TurnWindowInput {
+                estimated_turns: 10,
+                turn_limit: None,
+                rotation_members: vec!["k1".into(), "k2".into(), "k3".into()],
+                period_ms: 1_000,
+                active_size: 2,
+                now_ms: 1_100,
+            }),
+            TurnWindowOutcome {
+                decision: TurnWindowDecision::AllowActiveWindow,
+                active_members: vec!["k2".into(), "k3".into()],
+            }
+        );
+
+        assert_eq!(
+            estimate_request_turns(
+                "openai-chat",
+                &json!({"messages": [{"role": "user"}, {"role": "assistant"}, {"role": "user"}]})
+            ),
+            2
+        );
+        assert_eq!(
+            estimate_request_turns(
+                "openai-responses",
+                &json!({"input": [{"type": "function_call"}, {"type": "function_call"}, {"role": "user"}]})
+            ),
+            2
+        );
+        assert_eq!(
+            estimate_request_turns(
+                "gemini-chat",
+                &json!({"contents": [{"role": "user"}, {"role": "model"}]})
+            ),
+            1
         );
     }
 }
