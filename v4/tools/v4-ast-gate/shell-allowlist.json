@@ -1,0 +1,7 @@
+{
+  "files": [
+    { "path": "config/v4-config/src/schema.rs", "reason": "External TOML serde deserialization ACL boundary" },
+    { "path": "config/v4-config/src/io.rs", "reason": "Thin disk read IO shell feeding ConfigPublishDag" },
+    { "path": "skeleton/v4-runtime/src/main.rs", "reason": "Thin CLI argument dispatch and stdout/stderr shell" }
+  ]
+}

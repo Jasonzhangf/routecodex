@@ -95,12 +95,15 @@ fn run() -> Result<()> {
         );
     }
 
-    let mut rust_files = Vec::new();
+    let mut v3_rust_files = Vec::new();
+    let mut v4_rust_files = Vec::new();
     for entry in &entries {
         let path = entry.path.to_string_lossy();
         if path.ends_with(".rs") && !path.starts_with("v3/ci/") {
             if path.starts_with("v3/") {
-                rust_files.push(entry);
+                v3_rust_files.push(entry);
+            } else if path.starts_with("v4/") {
+                v4_rust_files.push(entry);
             } else if !entry.deleted {
                 return Err(format!("affected Rust compile evidence unavailable; no declared fast-gate owner for: {path}"));
             }
@@ -110,14 +113,27 @@ fn run() -> Result<()> {
         }
     }
 
-    let evidence = if rust_files.is_empty() {
+    let evidence = if v3_rust_files.is_empty() && v4_rust_files.is_empty() {
         "no product Rust compile applicable"
     } else if scope_only {
-        "affected Rust compile deferred to scoped V3 test job"
-    } else if check_cargo_packages(&rust_files)? {
-        "affected V3 Rust compile checked"
+        "affected Rust compile deferred to scoped test job"
     } else {
-        "no surviving V3 Cargo package affected"
+        let v3_checked = if v3_rust_files.is_empty() {
+            false
+        } else {
+            check_cargo_packages("v3/Cargo.toml", "V3", &v3_rust_files)?
+        };
+        let v4_checked = if v4_rust_files.is_empty() {
+            false
+        } else {
+            check_cargo_packages("v4/Cargo.toml", "V4", &v4_rust_files)?
+        };
+        match (v3_checked, v4_checked) {
+            (true, true) => "affected V3 and V4 Rust compile checked",
+            (true, false) => "affected V3 Rust compile checked",
+            (false, true) => "affected V4 Rust compile checked",
+            (false, false) => "no surviving Cargo package affected",
+        }
     };
     let checked = entries.iter().filter(|e| !e.deleted).count();
     println!("[verify:fast] PASS checked {checked} file version(s); [verify:ci] SKIPPED_FOR_REPAIR (not run); {evidence}");
@@ -224,9 +240,9 @@ fn cargo() -> Command {
     cargo
 }
 
-fn check_cargo_packages(files: &[&Entry]) -> Result<bool> {
+fn check_cargo_packages(manifest_path: &str, label: &str, files: &[&Entry]) -> Result<bool> {
     let owner_error =
-        |detail: String| format!("required V3 Rust owner evidence unavailable; {detail}");
+        |detail: String| format!("required {label} Rust owner evidence unavailable; {detail}");
     let metadata = output(cargo().args([
         "metadata",
         "--no-deps",
@@ -234,7 +250,7 @@ fn check_cargo_packages(files: &[&Entry]) -> Result<bool> {
         "--format-version",
         "1",
         "--manifest-path",
-        "v3/Cargo.toml",
+        manifest_path,
     ]))
     .map_err(|e| {
         owner_error(format!(
@@ -273,7 +289,7 @@ fn check_cargo_packages(files: &[&Entry]) -> Result<bool> {
             specs.insert(*spec);
         } else if !file.deleted {
             return Err(owner_error(format!(
-                "file(s) are not owned by a V3 Cargo package: {}",
+                "file(s) are not owned by a {label} Cargo package: {}",
                 file.path.display()
             )));
         }
@@ -282,7 +298,7 @@ fn check_cargo_packages(files: &[&Entry]) -> Result<bool> {
         return Ok(false);
     }
     let mut command = cargo();
-    command.args(["check", "--locked", "--manifest-path", "v3/Cargo.toml"]);
+    command.args(["check", "--locked", "--manifest-path", manifest_path]);
     for spec in &specs {
         command.args(["-p", spec]);
     }
