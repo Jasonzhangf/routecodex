@@ -23,7 +23,7 @@ const CLIENT_PROJECTORS: &[(WireProtocol, ClientProjectorFn)] = &[
     (WireProtocol::GeminiChat, emit_client_gemini),
 ];
 
-const CHAT_TO_ANTHROPIC_STOP: &[(&str, &str)] = &[
+pub(crate) const CHAT_TO_ANTHROPIC_STOP: &[(&str, &str)] = &[
     ("tool_calls", "tool_use"),
     ("stop", "end_turn"),
     ("length", "max_tokens"),
@@ -31,7 +31,7 @@ const CHAT_TO_ANTHROPIC_STOP: &[(&str, &str)] = &[
     ("refusal", "refusal"),
 ];
 
-const CHAT_TO_GEMINI_FINISH: &[(&str, &str)] = &[
+pub(crate) const CHAT_TO_GEMINI_FINISH: &[(&str, &str)] = &[
     ("stop", "STOP"),
     ("tool_calls", "STOP"),
     ("length", "MAX_TOKENS"),
@@ -111,7 +111,7 @@ fn emit_client_chat(canonical: Value, want_stream: bool, model: &str) -> Deliver
         })
 }
 
-fn normalize_responses_usage(raw: &Value) -> Value {
+pub(crate) fn normalize_responses_usage(raw: &Value) -> Value {
     let input_tokens = raw
         .get("input_tokens")
         .or_else(|| raw.get("prompt_tokens"))

@@ -17,7 +17,7 @@ const RESPONSE_NORMALIZERS: &[(WireProtocol, RespNormalizerFn)] = &[
     (WireProtocol::GeminiChat, norm_resp_gemini),
 ];
 
-const ANTHROPIC_STOP_MAP: &[(&str, &str)] = &[
+pub(crate) const ANTHROPIC_STOP_MAP: &[(&str, &str)] = &[
     ("tool_use", "tool_calls"),
     ("end_turn", "stop"),
     ("stop_sequence", "stop"),
@@ -26,7 +26,7 @@ const ANTHROPIC_STOP_MAP: &[(&str, &str)] = &[
     ("content_filter", "content_filter"),
 ];
 
-const GEMINI_FINISH_MAP: &[(&str, &str)] = &[
+pub(crate) const GEMINI_FINISH_MAP: &[(&str, &str)] = &[
     ("STOP", "stop"),
     ("MAX_TOKENS", "length"),
     ("SAFETY", "content_filter"),
@@ -56,7 +56,7 @@ fn make_tool_call(id: String, name: String, arguments: String) -> Value {
     })
 }
 
-fn map_stop_reason(table: &'static [(&'static str, &'static str)], raw: &str) -> &'static str {
+pub(crate) fn map_stop_reason(table: &'static [(&'static str, &'static str)], raw: &str) -> &'static str {
     lut::lookup_unique(table, |(k, _)| cmp::eq(*k, raw))
         .map(|(_, v)| *v)
         .unwrap_or("stop")

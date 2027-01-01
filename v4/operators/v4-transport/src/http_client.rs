@@ -30,6 +30,7 @@ pub struct ProviderWireRequest {
     pub auth_scheme: UpstreamAuthScheme,
     pub body: Value,
     pub timeout_ms: u64,
+    pub sse_first_frame_timeout_ms: u64,
     pub headers: Vec<(String, String)>,
 }
 

@@ -9,10 +9,26 @@ use crate::http_client::{
 use crate::sse_fold::fold_sse_to_completion_json;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
+use std::time::Duration;
 use v4_ontology::sealed::{DispatchAuth, SealedState};
 use v4_ontology::states::{ProviderAttemptEvent, ProviderAttemptState};
 
 const STREAM_CHANNEL_CAPACITY: usize = 32;
+
+/// Optional incremental SSE line translator hook decoupling `v4-transport` from `v4-protocol`.
+pub trait SseLineTranslator: Send {
+    fn translate_line(&mut self, line: &str) -> Vec<Vec<u8>>;
+    fn finish(&mut self) -> Vec<Vec<u8>>;
+}
+
+fn effective_first_frame_timeout_ms(req: &ProviderWireRequest) -> u64 {
+    let total = req.timeout_ms.max(100);
+    if req.sse_first_frame_timeout_ms > 0 {
+        req.sse_first_frame_timeout_ms.min(total)
+    } else {
+        total
+    }
+}
 
 #[derive(Debug, Default, Clone)]
 struct StreamUsageAccumulator {
@@ -438,12 +454,17 @@ fn scan_complete_sse_lines(
     pending: &mut Vec<u8>,
     current_event: &mut Option<String>,
     usage_acc: &mut StreamUsageAccumulator,
+    mut translator: Option<&mut Box<dyn SseLineTranslator>>,
+    translated_out: &mut Vec<Vec<u8>>,
 ) -> SsePreCommitScan {
     let mut out = SsePreCommitScan::default();
     while let Some(pos) = pending.iter().position(|&b| b == b'\n') {
         let line_bytes: Vec<u8> = pending.drain(..=pos).collect();
         if let Ok(text) = std::str::from_utf8(&line_bytes) {
             let line_scan = observe_sse_line_scan(current_event, Some(usage_acc), text);
+            if let Some(tr) = translator.as_mut() {
+                translated_out.extend(tr.translate_line(text));
+            }
             if line_scan.deliverable {
                 out.deliverable = true;
             }
@@ -465,16 +486,27 @@ fn transport_fail(
     ProviderAttemptOutcome::TransportError { message }
 }
 
-/// Execute one upstream provider POST attempt with incremental SSE streaming.
-///
-/// Buffers incoming `text/event-stream` chunks until a deliverable SSE event is
-/// observed, then returns `StreamingSuccess` immediately and forwards remaining
-/// bytes on a background Tokio task. If the SSE stream closes before deliverable
-/// output arrives, folds the buffered body into `BufferedSuccess` so pre-commit
-/// `Empty502` failover continues to work.
+/// Execute one upstream provider POST attempt with incremental SSE passthrough streaming.
 pub async fn execute_streaming_attempt(
     auth: DispatchAuth,
     req: ProviderWireRequest,
+) -> ProviderAttemptOutcome {
+    execute_streaming_attempt_inner(auth, req, None).await
+}
+
+/// Execute one upstream provider POST attempt with incremental cross-protocol SSE translation.
+pub async fn execute_streaming_attempt_with_translator(
+    auth: DispatchAuth,
+    req: ProviderWireRequest,
+    translator: Box<dyn SseLineTranslator>,
+) -> ProviderAttemptOutcome {
+    execute_streaming_attempt_inner(auth, req, Some(translator)).await
+}
+
+async fn execute_streaming_attempt_inner(
+    auth: DispatchAuth,
+    req: ProviderWireRequest,
+    mut translator: Option<Box<dyn SseLineTranslator>>,
 ) -> ProviderAttemptOutcome {
     let (_provider_id, _attempt_id) = auth.consume();
     let state = SealedState::<ProviderAttemptState>::init();
@@ -494,9 +526,18 @@ pub async fn execute_streaming_attempt(
         Err(msg) => return ProviderAttemptOutcome::TransportError { message: msg },
     };
 
-    let resp = match request.send().await {
-        Ok(r) => r,
-        Err(err) => return transport_fail(state, format!("UPSTREAM_SEND_ERROR: {err}")),
+    let first_frame_deadline =
+        tokio::time::Instant::now() + Duration::from_millis(effective_first_frame_timeout_ms(&req));
+
+    let resp = match tokio::time::timeout_at(first_frame_deadline, request.send()).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(err)) => return transport_fail(state, format!("UPSTREAM_SEND_ERROR: {err}")),
+        Err(_) => {
+            return transport_fail(
+                state,
+                "UPSTREAM_SSE_FIRST_FRAME_TIMEOUT: headers timed out".to_owned(),
+            );
+        }
     };
 
     let status = resp.status().as_u16();
@@ -541,12 +582,25 @@ pub async fn execute_streaming_attempt(
     }
 
     let mut stream = resp.bytes_stream();
-    let mut initial_chunks: Vec<Vec<u8>> = Vec::new();
+    let mut raw_chunks: Vec<Vec<u8>> = Vec::new();
+    let mut translated_initial: Vec<Vec<u8>> = Vec::new();
     let mut pending: Vec<u8> = Vec::new();
     let mut current_event: Option<String> = None;
     let mut usage_acc = StreamUsageAccumulator::default();
 
-    while let Some(next_item) = stream.next().await {
+    loop {
+        let next_opt = match tokio::time::timeout_at(first_frame_deadline, stream.next()).await {
+            Ok(opt) => opt,
+            Err(_) => {
+                return transport_fail(
+                    state,
+                    "UPSTREAM_SSE_FIRST_FRAME_TIMEOUT: no deliverable frame".to_owned(),
+                );
+            }
+        };
+        let Some(next_item) = next_opt else {
+            break;
+        };
         let piece = match next_item {
             Ok(bytes) => bytes.to_vec(),
             Err(err) => {
@@ -554,8 +608,14 @@ pub async fn execute_streaming_attempt(
             }
         };
         pending.extend_from_slice(&piece);
-        initial_chunks.push(piece);
-        let scan = scan_complete_sse_lines(&mut pending, &mut current_event, &mut usage_acc);
+        raw_chunks.push(piece);
+        let scan = scan_complete_sse_lines(
+            &mut pending,
+            &mut current_event,
+            &mut usage_acc,
+            translator.as_mut(),
+            &mut translated_initial,
+        );
         if let Some(err_msg) = scan.terminal_error {
             if let Ok(s_http) = advance_attempt(state, ProviderAttemptEvent::ReceiveHttpError) {
                 release_attempt(s_http);
@@ -570,19 +630,39 @@ pub async fn execute_streaming_attempt(
                 Ok(next) => next,
                 Err(msg) => return ProviderAttemptOutcome::TransportError { message: msg },
             };
+            let initial_chunks = if translator.is_some() {
+                translated_initial
+            } else {
+                raw_chunks
+            };
             let (tx, rx) = tokio::sync::mpsc::channel(STREAM_CHANNEL_CAPACITY);
             let (usage_tx, usage_rx) = tokio::sync::oneshot::channel();
             tokio::spawn(async move {
+                let mut tr_box = translator;
                 while let Some(chunk_res) = stream.next().await {
                     match chunk_res {
                         Ok(bytes) => {
                             pending.extend_from_slice(&bytes);
+                            let mut out_chunks = Vec::new();
                             let _ = scan_complete_sse_lines(
                                 &mut pending,
                                 &mut current_event,
                                 &mut usage_acc,
+                                tr_box.as_mut(),
+                                &mut out_chunks,
                             );
-                            if tx.send(Ok(bytes.to_vec())).await.is_err() {
+                            if tr_box.is_some() {
+                                let mut failed = false;
+                                for out in out_chunks {
+                                    if tx.send(Ok(out)).await.is_err() {
+                                        failed = true;
+                                        break;
+                                    }
+                                }
+                                if failed {
+                                    break;
+                                }
+                            } else if tx.send(Ok(bytes.to_vec())).await.is_err() {
                                 break;
                             }
                         }
@@ -597,6 +677,16 @@ pub async fn execute_streaming_attempt(
                 if !pending.is_empty() {
                     if let Ok(tail) = std::str::from_utf8(&pending) {
                         let _ = observe_sse_line_scan(&mut current_event, Some(&mut usage_acc), tail);
+                        if let Some(tr) = tr_box.as_deref_mut() {
+                            for out in tr.translate_line(tail) {
+                                let _ = tx.send(Ok(out)).await;
+                            }
+                        }
+                    }
+                }
+                if let Some(tr) = tr_box.as_deref_mut() {
+                    for out in tr.finish() {
+                        let _ = tx.send(Ok(out)).await;
                     }
                 }
                 let _ = usage_tx.send(usage_acc.finish());
@@ -627,7 +717,7 @@ pub async fn execute_streaming_attempt(
     }
 
     let mut all_bytes = Vec::new();
-    for chunk in &initial_chunks {
+    for chunk in &raw_chunks {
         all_bytes.extend_from_slice(chunk);
     }
     let raw_text = match String::from_utf8(all_bytes) {
