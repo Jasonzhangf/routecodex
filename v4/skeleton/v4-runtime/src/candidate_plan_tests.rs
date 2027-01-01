@@ -129,6 +129,40 @@ tiers = [[{ provider = "p_main", model = "m1" }]]
     }
 
     #[test]
+    fn saturation_skips_busy_provider_and_reports_all_saturated() {
+        let p1 = ProviderId::parse("p1").expect("valid id");
+        let p2 = ProviderId::parse("p2").expect("valid id");
+        let tiers = vec![
+            vec![ExpandedCandidate {
+                spec: CandidateSpec::new(p1.clone(), "m1".into(), "k1".into(), ProviderHealthState::Healthy),
+                interface: None,
+            }],
+            vec![ExpandedCandidate {
+                spec: CandidateSpec::new(p2.clone(), "m2".into(), "k2".into(), ProviderHealthState::Healthy),
+                interface: None,
+            }],
+        ];
+        let mut sat = std::collections::HashSet::new();
+        sat.insert((p1.clone(), "k1".to_owned()));
+        let pin = (p1.clone(), "m1".to_owned(), "k1".to_owned());
+
+        let (cands, _, all_sat) =
+            plan_attempt_candidates_with_saturation(&tiers, &[], &sat, false, Some(&pin));
+        assert!(!all_sat);
+        assert_eq!(cands.len(), 1);
+        assert_eq!(cands[0].provider_id, p2);
+        assert!(!has_unsaturated_remaining_after(&tiers, &[], &sat, &p2));
+        assert!(has_unsaturated_remaining_after(&tiers, &[], &sat, &p1));
+
+        sat.insert((p2.clone(), "k2".to_owned()));
+        let (cands_all, _, all_sat_now) =
+            plan_attempt_candidates_with_saturation(&tiers, &[], &sat, false, Some(&pin));
+        assert!(all_sat_now);
+        assert_eq!(cands_all.len(), 1);
+        assert_eq!(cands_all[0].provider_id, p1);
+    }
+
+    #[test]
     fn key_cooldown_model_failover_and_port_filter() {
         let toml = r#"
 version = 2

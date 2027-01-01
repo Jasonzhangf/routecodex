@@ -6,11 +6,20 @@
 //! next-provider recovery directive or a sealed `SealedError06Terminal`.
 
 pub mod adjudicate_circuit;
+pub mod backoff_policy;
 
 pub use adjudicate_circuit::{
     v4_error_adjudicate_circuit, ErrorPlan, ErrorSettlementOutcome, ErrorSourceFacts,
     ErrorSourceKind, SealedError06Terminal, V4ErrorAdjudicateColdPolicy,
     DEFAULT_ERROR_ADJUDICATE_POLICY, ERROR_RECOVERY_PLA,
+};
+pub use backoff_policy::{
+    classify_upstream_error, escalated_cooldown_ms, is_local_overload_retryable,
+    resolve_consecutive_error_backoff_ms, resolve_local_overload_backoff_ms,
+    UpstreamErrorDisposition, UpstreamErrorKind, CONCURRENCY_CONFLICT_MARKERS,
+    CONSECUTIVE_ERROR_BACKOFF_TABLE, CONTENT_POLICY_MARKERS, IRRECOVERABLE_MARKERS,
+    LOCAL_OVERLOAD_BACKOFF_TABLE, LOCAL_OVERLOAD_RETRYABLE_STATUSES,
+    PROVIDER_COOLDOWN_LADDER_MS, TURN_LIMIT_MARKERS, UPSTREAM_ERROR_DISPOSITION_PLA,
 };
 pub use v4_ontology::states::{
     ErrorSettlementAction, ErrorSettlementEvent, ErrorSettlementState,

@@ -90,6 +90,12 @@ pub const PROVIDER_HEALTH_TRANSITIONS: &[TransitionRow<
     },
     TransitionRow {
         from: ProviderHealthState::CoolingDown,
+        on: ProviderHealthEvent::TripCooldown,
+        to: ProviderHealthState::CoolingDown,
+        action: ProviderHealthAction::EnterCooldown,
+    },
+    TransitionRow {
+        from: ProviderHealthState::CoolingDown,
         on: ProviderHealthEvent::ProbeElapsed,
         to: ProviderHealthState::HalfOpenProbe,
         action: ProviderHealthAction::AllowProbe,
@@ -109,6 +115,12 @@ pub const PROVIDER_HEALTH_TRANSITIONS: &[TransitionRow<
     TransitionRow {
         from: ProviderHealthState::HalfOpenProbe,
         on: ProviderHealthEvent::ProbeFail,
+        to: ProviderHealthState::CoolingDown,
+        action: ProviderHealthAction::EnterCooldown,
+    },
+    TransitionRow {
+        from: ProviderHealthState::HalfOpenProbe,
+        on: ProviderHealthEvent::TripCooldown,
         to: ProviderHealthState::CoolingDown,
         action: ProviderHealthAction::EnterCooldown,
     },

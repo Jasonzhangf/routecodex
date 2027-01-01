@@ -2,6 +2,7 @@
 //! Pure candidate expansion, route classification, session key extraction, and
 //! interface-override resolution helpers for `v4-runtime`.
 
+use std::collections::HashSet;
 use pipeline_runtime::ontology::CompositeChip;
 use pipeline_runtime::operators::{cmp, logic, lut, mux};
 use serde_json::{json, Value};
@@ -538,6 +539,77 @@ where
         .fold(None, |acc, item| acc.or_else(|| mux::gate_opt(pred(item), item)))
 }
 
+fn is_cand_saturated(c: &CandidateSpec, saturated: &HashSet<(ProviderId, String)>) -> bool {
+    saturated.contains(&(c.provider_id.clone(), c.key_alias.clone()))
+}
+
+fn is_cand_eligible_unsat(
+    c: &CandidateSpec,
+    excluded: &[ProviderId],
+    saturated: &HashSet<(ProviderId, String)>,
+    require_vision: bool,
+) -> bool {
+    logic::and(
+        is_cand_eligible(c, excluded, require_vision),
+        logic::not(is_cand_saturated(c, saturated)),
+    )
+}
+
+/// Select the highest-priority eligible tier preferring unsaturated `(provider, key)` slots.
+///
+/// Returns `(candidates, effective_vision, all_saturated)`. When unsaturated candidates exist,
+/// saturated entries are filtered out and saturated session pins spill over immediately.
+pub fn plan_attempt_candidates_with_saturation(
+    tiers: &[Vec<ExpandedCandidate>],
+    excluded: &[ProviderId],
+    saturated: &HashSet<(ProviderId, String)>,
+    requires_vision: bool,
+    pinned: Option<&(ProviderId, String, String)>,
+) -> (Vec<CandidateSpec>, bool, bool) {
+    let has_vision_candidate = any_match(
+        tiers.iter().flatten(),
+        |ec| is_cand_eligible(&ec.spec, excluded, true),
+    );
+    let effective_vision = logic::and(requires_vision, has_vision_candidate);
+    let unsat_pinned_tier = pinned.and_then(|(pin_pid, _, pin_key)| {
+        find_first(tiers, |tier| {
+            any_match(tier, |ec| {
+                let key_ok = logic::or(pin_key.is_empty(), cmp::eq(&ec.spec.key_alias, pin_key));
+                let pid_ok = cmp::eq(&ec.spec.provider_id, pin_pid);
+                logic::and(
+                    logic::and(pid_ok, key_ok),
+                    is_cand_eligible_unsat(&ec.spec, excluded, saturated, effective_vision),
+                )
+            })
+        })
+    });
+    let unsat_chosen = unsat_pinned_tier.or_else(|| {
+        find_first(tiers, |tier| {
+            any_match(tier, |ec| {
+                is_cand_eligible_unsat(&ec.spec, excluded, saturated, effective_vision)
+            })
+        })
+    });
+    let sat_chosen = find_first(tiers, |tier| {
+        any_match(tier, |ec| is_cand_eligible(&ec.spec, excluded, effective_vision))
+    });
+    let has_unsat = unsat_chosen.is_some();
+    let unsat_specs: Vec<CandidateSpec> = unsat_chosen
+        .map(|tier| {
+            tier.iter()
+                .filter(|ec| logic::not(is_cand_saturated(&ec.spec, saturated)))
+                .map(|ec| ec.spec.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let sat_specs: Vec<CandidateSpec> = sat_chosen
+        .map(|tier| tier.iter().map(|ec| ec.spec.clone()).collect())
+        .unwrap_or_default();
+    let all_saturated = logic::and(logic::not(has_unsat), logic::not(sat_specs.is_empty()));
+    let specs = mux::mux2_owned(has_unsat, unsat_specs, sat_specs);
+    (specs, effective_vision, all_saturated)
+}
+
 /// Select the highest-priority eligible tier and effective vision requirement.
 ///
 /// Drops `requires_vision` cleanly when no vision-capable candidate remains in any pool.
@@ -547,32 +619,31 @@ pub fn plan_attempt_candidates(
     requires_vision: bool,
     pinned: Option<&(ProviderId, String, String)>,
 ) -> (Vec<CandidateSpec>, bool) {
-    let has_vision_candidate = any_match(
-        tiers.iter().flatten(),
-        |ec| is_cand_eligible(&ec.spec, excluded, true),
-    );
-    let effective_vision = logic::and(requires_vision, has_vision_candidate);
-    let pinned_tier = pinned.and_then(|(pin_pid, _, pin_key)| {
-        find_first(tiers, |tier| {
-            any_match(tier, |ec| {
-                let key_ok = logic::or(pin_key.is_empty(), cmp::eq(&ec.spec.key_alias, pin_key));
-                let pid_ok = cmp::eq(&ec.spec.provider_id, pin_pid);
+    let empty = HashSet::new();
+    let (specs, eff_vis, _) =
+        plan_attempt_candidates_with_saturation(tiers, excluded, &empty, requires_vision, pinned);
+    (specs, eff_vis)
+}
+
+/// Check whether another eligible non-excluded unsaturated provider remains across all pools.
+pub fn has_unsaturated_remaining_after(
+    tiers: &[Vec<ExpandedCandidate>],
+    excluded: &[ProviderId],
+    saturated: &HashSet<(ProviderId, String)>,
+    current: &ProviderId,
+) -> bool {
+    any_match(tiers.iter().flatten(), |ec| {
+        logic::and(
+            cmp::ne(&ec.spec.provider_id, current),
+            logic::and(
+                logic::not(excluded.contains(&ec.spec.provider_id)),
                 logic::and(
-                    logic::and(pid_ok, key_ok),
-                    is_cand_eligible(&ec.spec, excluded, effective_vision),
-                )
-            })
-        })
-    });
-    let chosen = pinned_tier.or_else(|| {
-        find_first(tiers, |tier| {
-            any_match(tier, |ec| is_cand_eligible(&ec.spec, excluded, effective_vision))
-        })
-    });
-    let specs = chosen
-        .map(|tier| tier.iter().map(|ec| ec.spec.clone()).collect())
-        .unwrap_or_default();
-    (specs, effective_vision)
+                    is_eligible_health(ec.spec.health),
+                    logic::not(is_cand_saturated(&ec.spec, saturated)),
+                ),
+            ),
+        )
+    })
 }
 
 /// Check whether another eligible non-excluded provider remains across all expanded pools.
@@ -581,15 +652,8 @@ pub fn has_remaining_after(
     excluded: &[ProviderId],
     current: &ProviderId,
 ) -> bool {
-    any_match(tiers.iter().flatten(), |ec| {
-        logic::and(
-            cmp::ne(&ec.spec.provider_id, current),
-            logic::and(
-                logic::not(excluded.contains(&ec.spec.provider_id)),
-                is_eligible_health(ec.spec.health),
-            ),
-        )
-    })
+    let empty = HashSet::new();
+    has_unsaturated_remaining_after(tiers, excluded, &empty, current)
 }
 
 /// Look up the route-level interface override name for a selected dispatch target.

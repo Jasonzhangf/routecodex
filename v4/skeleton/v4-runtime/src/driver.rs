@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use pipeline_runtime::ontology::CompositeChip;
 use serde_json::{json, Value};
@@ -18,8 +18,9 @@ use v4_compat::{
 };
 use v4_config::{CompiledProvider, CompiledServer, ConfigManifest};
 use v4_error::{
+    classify_upstream_error, is_local_overload_retryable, resolve_consecutive_error_backoff_ms,
     v4_error_adjudicate_circuit, ErrorSettlementOutcome, ErrorSourceFacts, ErrorSourceKind,
-    DEFAULT_ERROR_ADJUDICATE_POLICY,
+    UpstreamErrorKind, DEFAULT_ERROR_ADJUDICATE_POLICY,
 };
 use v4_ontology::sealed::{AttemptId, ProviderId, SealedState};
 use v4_ontology::states::{
@@ -68,15 +69,15 @@ use crate::access_log::{emit_access_log, next_req_seq, sanitize_error_hint, unix
 use crate::candidate_plan::{
     auth_scheme_for_protocol, classify_route, effective_residence_timeout_ms,
     expand_all_tiers_with_context, extract_session_key, find_interface_override,
-    has_remaining_after, is_content_policy_403, is_direct_streaming_eligible, is_turn_limit_400,
-    next_failover_model, ordered_pool_names, plan_attempt_candidates,
+    has_remaining_after, has_unsaturated_remaining_after, is_direct_streaming_eligible,
+    next_failover_model, ordered_pool_names, plan_attempt_candidates_with_saturation,
     provider_has_healthy_sibling_key, resolve_effective_target_for_entry, should_stream_upstream,
     success_health_event,
 };
 use crate::continuation_store::ContinuationStore;
 use crate::event_ring::{EventRing, RecentEvent};
 use crate::sample_capture::{capture_failed_sample_async, OwnedFailedSample};
-use crate::slot_store::{acquire_provider_slot, SlotStore};
+use crate::slot_store::{acquire_provider_slot_for_key, SlotStore};
 
 const MAX_ATTEMPTS: usize = 32;
 
@@ -200,13 +201,38 @@ fn apply_recovery_directive(
 ) {
     if let Some(pid) = exclude_provider {
         clear_pin_if_matches(state, &pid, session_key);
-        if let Some(event) = health_event {
-            let _ = state.health_store.apply_event(&pid, event);
+        if health_event.is_some() {
+            let _ = state.health_store.apply_failure_cooldown(&pid, 0);
         }
         if !excluded.contains(&pid) {
             excluded.push(pid);
         }
     }
+}
+
+async fn sleep_if_budget(deadline: tokio::time::Instant, wait_ms: u64) {
+    let rem = deadline.saturating_duration_since(tokio::time::Instant::now()).as_millis() as u64;
+    if wait_ms > 0 && rem > wait_ms.saturating_add(2_000) {
+        tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+    }
+}
+
+async fn maybe_local_overload_sleep(
+    state: &AppState,
+    pid: &ProviderId,
+    key_alias: &str,
+    status: Option<u16>,
+    has_remaining: bool,
+) -> bool {
+    let Some(cfg) = state.manifest.provider(pid) else { return false };
+    if has_remaining || !cfg.concurrency().wait_until_slot() || !is_local_overload_retryable(status) {
+        return false;
+    }
+    let (_, delay) = state
+        .slot_store
+        .record_local_overload(pid, key_alias, cfg.concurrency().backoff_ladder_ms());
+    tokio::time::sleep(delay).await;
+    true
 }
 
 fn adjudicate_error(facts: ErrorSourceFacts) -> Result<ErrorSettlementOutcome, String> {
@@ -480,72 +506,31 @@ fn endpoint_for_protocol(proto: WireProtocol) -> &'static str {
 
 #[allow(clippy::too_many_arguments)]
 fn log_event(
-    event_ring: &EventRing,
-    event: &str,
-    req_seq: u64,
-    server_id: &str,
-    port: u16,
-    entry_protocol: WireProtocol,
-    route_pool: &str,
-    project: Option<&str>,
-    color_key: Option<&str>,
-    session_id: Option<&str>,
-    provider_id: &str,
-    model: &str,
-    key_alias: &str,
-    stream: bool,
-    status: u16,
-    started: Instant,
-    usage: Option<&StreamUsageSummary>,
-    error_hint: Option<&str>,
+    event_ring: &EventRing, event: &str, req_seq: u64, server_id: &str, port: u16,
+    entry_protocol: WireProtocol, route_pool: &str, project: Option<&str>, color_key: Option<&str>,
+    session_id: Option<&str>, provider_id: &str, model: &str, key_alias: &str, stream: bool,
+    status: u16, started: Instant, usage: Option<&StreamUsageSummary>, error_hint: Option<&str>,
 ) {
     let latency_ms = started.elapsed().as_millis() as u64;
     let endpoint = endpoint_for_protocol(entry_protocol);
     emit_access_log(&AccessLogEntry {
-        event,
-        req_seq: Some(req_seq),
-        server_id,
-        port,
-        entry_protocol: entry_protocol.as_str(),
-        route_pool: Some(route_pool),
-        endpoint: Some(endpoint),
-        project,
-        color_key,
-        session_id,
-        target_provider: provider_id,
-        target_model: model,
-        key_alias,
-        stream,
-        status,
-        latency_ms,
+        event, req_seq: Some(req_seq), server_id, port, entry_protocol: entry_protocol.as_str(),
+        route_pool: Some(route_pool), endpoint: Some(endpoint), project, color_key, session_id,
+        target_provider: provider_id, target_model: model, key_alias, stream, status, latency_ms,
         finish_reason: usage.and_then(|u| u.finish_reason.as_deref()),
-        usage_in: usage.and_then(|u| u.input_tokens),
-        usage_out: usage.and_then(|u| u.output_tokens),
-        usage_cached: usage.and_then(|u| u.cached_tokens),
-        usage_total: usage.and_then(|u| u.total_tokens),
+        usage_in: usage.and_then(|u| u.input_tokens), usage_out: usage.and_then(|u| u.output_tokens),
+        usage_cached: usage.and_then(|u| u.cached_tokens), usage_total: usage.and_then(|u| u.total_tokens),
         error_hint,
     });
     event_ring.push(RecentEvent {
-        ts: unix_ts_ms(),
-        event: event.to_owned(),
-        req_seq,
-        server_id: server_id.to_owned(),
-        port,
-        entry_protocol: entry_protocol.as_str().to_owned(),
-        route_pool: route_pool.to_owned(),
-        endpoint: endpoint.to_owned(),
-        project: project.map(str::to_owned),
-        target_provider: provider_id.to_owned(),
-        target_model: model.to_owned(),
-        key_alias: key_alias.to_owned(),
-        stream,
-        status,
-        latency_ms,
+        ts: unix_ts_ms(), event: event.to_owned(), req_seq, server_id: server_id.to_owned(), port,
+        entry_protocol: entry_protocol.as_str().to_owned(), route_pool: route_pool.to_owned(),
+        endpoint: endpoint.to_owned(), project: project.map(str::to_owned),
+        target_provider: provider_id.to_owned(), target_model: model.to_owned(),
+        key_alias: key_alias.to_owned(), stream, status, latency_ms,
         finish_reason: usage.and_then(|u| u.finish_reason.clone()),
-        usage_in: usage.and_then(|u| u.input_tokens),
-        usage_out: usage.and_then(|u| u.output_tokens),
-        usage_cached: usage.and_then(|u| u.cached_tokens),
-        usage_total: usage.and_then(|u| u.total_tokens),
+        usage_in: usage.and_then(|u| u.input_tokens), usage_out: usage.and_then(|u| u.output_tokens),
+        usage_cached: usage.and_then(|u| u.cached_tokens), usage_total: usage.and_then(|u| u.total_tokens),
         error_hint: error_hint.map(str::to_owned),
     });
 }
@@ -607,10 +592,14 @@ pub async fn handle_proxy_request_with_context(
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
     let rotation_cursor = state.health_store.next_rotation_index(&classified.primary_pool);
+    let request_deadline = tokio::time::Instant::now() + Duration::from_millis(default_timeout_ms);
     let mut excluded_providers: Vec<ProviderId> = Vec::new();
     let mut failed_models: Vec<(ProviderId, String)> = Vec::new();
     let mut model_overrides: HashMap<ProviderId, String> = HashMap::new();
     let mut refill_count: u8 = 0;
+    let mut conflict_streak: u32 = 0;
+    let mut sibling_retries: u32 = 0;
+    let mut last_failed_provider: Option<ProviderId> = None;
 
     for _ in 0..MAX_ATTEMPTS {
         let tiers = expand_all_tiers_with_context(
@@ -618,9 +607,11 @@ pub async fn handle_proxy_request_with_context(
             estimated_turns, now_ms,
         );
         let pinned = session_key.as_deref().and_then(|sk| state.health_store.pinned_route(sk));
-        let (attempt_candidates, effective_vision) = plan_attempt_candidates(
-            &tiers, &excluded_providers, classified.requires_vision, pinned.as_ref(),
-        );
+        let saturated = state.slot_store.saturated_keys_for_manifest(&state.manifest);
+        let (attempt_candidates, effective_vision, all_saturated) =
+            plan_attempt_candidates_with_saturation(
+                &tiers, &excluded_providers, &saturated, classified.requires_vision, pinned.as_ref(),
+            );
         let attempt_body = if classified.requires_vision && !effective_vision {
             project_history_images_to_text(&effective_req_body)
         } else {
@@ -635,9 +626,9 @@ pub async fn handle_proxy_request_with_context(
             RouteSelectInput::new(attempt_candidates, excluded_providers.clone(), attempt_id)
                 .with_rotation(rotation_cursor)
                 .with_vision_required(effective_vision);
-        if let Some((pin_pid, _, pin_key)) = pinned {
-            let key_opt = (!pin_key.is_empty()).then_some(pin_key);
-            select_input = select_input.with_affinity(pin_pid, key_opt);
+        if let Some((ref pin_pid, _, ref pin_key)) = pinned {
+            let key_opt = (!pin_key.is_empty()).then(|| pin_key.clone());
+            select_input = select_input.with_affinity(pin_pid.clone(), key_opt);
         }
 
         let dispatch = match v4_router_select_circuit().run(&DEFAULT_ROUTER_SELECT_POLICY, select_input) {
@@ -701,39 +692,58 @@ pub async fn handle_proxy_request_with_context(
             && want_stream
             && upstream_stream
             && compat_profile.is_none();
-        let slot_guard = match state.manifest.provider(&provider_id) {
-            Some(cfg) => match acquire_provider_slot(&state.slot_store, cfg, &provider_id).await {
-                Ok(guard) => guard,
-                Err(code) => {
-                    log_event(
-                        &state.event_ring,
-                        "failed", req_seq, state.server.id().as_str(), state.server.port(),
-                        entry_protocol, &classified.primary_pool, project.as_deref(), color_key.as_deref(),
-                        session_key.as_deref(), provider_id.as_str(), &effective_model, &dispatch.key_alias,
-                        direct_stream || relay_stream || want_stream, 429, started, None, Some(code),
-                    );
-                    if has_remaining {
-                        apply_recovery_directive(&state, &mut excluded_providers, Some(provider_id), None, session_key.as_deref());
-                        exec_state = match retry_route(exec_state) {
-                            Ok(next) => next,
-                            Err(outcome) => return outcome,
-                        };
-                        continue;
+        let allow_wait = all_saturated
+            || !has_unsaturated_remaining_after(&tiers, &excluded_providers, &saturated, &provider_id);
+        let slot_res = match state.manifest.provider(&provider_id) {
+            Some(cfg) if all_saturated && !cfg.concurrency().wait_until_slot() => {
+                let ws = Instant::now();
+                let rem = request_deadline.saturating_duration_since(tokio::time::Instant::now()).as_millis() as u64;
+                let budget = cfg.concurrency().acquire_timeout_ms().min(rem);
+                let mut busy = true;
+                while (ws.elapsed().as_millis() as u64) < budget {
+                    let left = budget.saturating_sub(ws.elapsed().as_millis() as u64);
+                    state.slot_store.wait_for_any_slot_release(Duration::from_millis(left)).await;
+                    let fresh = state.slot_store.saturated_keys_for_manifest(&state.manifest);
+                    if !plan_attempt_candidates_with_saturation(&tiers, &excluded_providers, &fresh, classified.requires_vision, pinned.as_ref()).2 {
+                        busy = false;
+                        break;
                     }
-                    capture(provider_id.as_str(), &effective_model, 429, code, &attempt_body, code);
-                    return abort_outcome(exec_state, format!("{code}: provider slot busy"));
                 }
-            },
-            None => None,
+                if !busy {
+                    exec_state = match retry_route(exec_state) { Ok(n) => n, Err(o) => return o };
+                    continue;
+                }
+                Err("CONCURRENCY_SLOT_BUSY")
+            }
+            Some(cfg) => acquire_provider_slot_for_key(
+                &state.slot_store, cfg, &provider_id, &dispatch.key_alias, allow_wait, Some(request_deadline),
+            ).await,
+            None => Ok(None),
         };
-        log_event(
-            &state.event_ring,
-            "route_selected", req_seq, state.server.id().as_str(), state.server.port(),
-            entry_protocol, &classified.primary_pool, project.as_deref(), color_key.as_deref(),
-            session_key.as_deref(),
-            provider_id.as_str(), &effective_model, &dispatch.key_alias,
-            direct_stream || relay_stream || want_stream, 0, started, None, None,
-        );
+        let emit = |ev: &str, prov: &str, mdl: &str, key: &str, strm: bool, code: u16, u: Option<&StreamUsageSummary>, h: Option<&str>| {
+            log_event(&state.event_ring, ev, req_seq, state.server.id().as_str(), state.server.port(),
+                entry_protocol, &classified.primary_pool, project.as_deref(), color_key.as_deref(),
+                session_key.as_deref(), prov, mdl, key, strm, code, started, u, h);
+        };
+        let slot_guard = match slot_res {
+            Ok(guard) => guard,
+            Err("CONCURRENCY_SLOT_BUSY_FAST") => {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                exec_state = match retry_route(exec_state) { Ok(n) => n, Err(o) => return o };
+                continue;
+            }
+            Err(code) => {
+                emit("failed", provider_id.as_str(), &effective_model, &dispatch.key_alias, direct_stream || relay_stream || want_stream, 429, None, Some(code));
+                if has_remaining {
+                    apply_recovery_directive(&state, &mut excluded_providers, Some(provider_id), None, session_key.as_deref());
+                    exec_state = match retry_route(exec_state) { Ok(n) => n, Err(o) => return o };
+                    continue;
+                }
+                capture(provider_id.as_str(), &effective_model, 429, code, &attempt_body, code);
+                return abort_outcome(exec_state, format!("{code}: provider slot busy"));
+            }
+        };
+        emit("route_selected", provider_id.as_str(), &effective_model, &dispatch.key_alias, direct_stream || relay_stream || want_stream, 0, None, None);
         let attempt_res = if direct_stream {
             execute_streaming_attempt(dispatch.auth, wire_req).await
         } else if relay_stream {
@@ -754,6 +764,7 @@ pub async fn handle_proxy_request_with_context(
 
         let error_facts = match attempt_res {
             ProviderAttemptOutcome::StreamingSuccess { status, initial_chunks, rx, usage_rx } => {
+                state.slot_store.record_local_success(&provider_id, &dispatch.key_alias);
                 let ok_ev = success_health_event(state.health_store.state(&provider_id));
                 let _ = state.health_store.apply_event(&provider_id, ok_ev);
                 if let Some(sk) = session_key.as_deref() {
@@ -802,20 +813,14 @@ pub async fn handle_proxy_request_with_context(
                 };
                 match pipe_outcome {
                     ResponsePipeOutcome::Deliver(outcome) => {
+                        state.slot_store.record_local_success(&provider_id, &dispatch.key_alias);
                         let ok_ev = success_health_event(state.health_store.state(&provider_id));
                         let _ = state.health_store.apply_event(&provider_id, ok_ev);
                         if let Some(sk) = session_key.as_deref() {
                             state.health_store.pin_route(sk, provider_id.clone(), effective_model.clone(), dispatch.key_alias.clone());
                         }
                         store_continuation_snapshot(&state, history_items, &outcome);
-                        log_event(
-                            &state.event_ring,
-                            "completed", req_seq, state.server.id().as_str(), state.server.port(),
-                            entry_protocol, &classified.primary_pool, project.as_deref(), color_key.as_deref(),
-                            session_key.as_deref(),
-                            provider_id.as_str(), &effective_model, &dispatch.key_alias,
-                            want_stream, 200, started, Some(&usage), None,
-                        );
+                        emit("completed", provider_id.as_str(), &effective_model, &dispatch.key_alias, want_stream, 200, Some(&usage), None);
                         let _ = step_exec(exec_state, RequestExecutionEvent::Commit)
                             .and_then(|s| step_exec(s, RequestExecutionEvent::Finish));
                         return outcome;
@@ -842,14 +847,7 @@ pub async fn handle_proxy_request_with_context(
                                 continue;
                             }
                         }
-                        log_event(
-                            &state.event_ring,
-                            "failed", req_seq, state.server.id().as_str(), state.server.port(),
-                            entry_protocol, &classified.primary_pool, project.as_deref(), color_key.as_deref(),
-                            session_key.as_deref(),
-                            provider_id.as_str(), &effective_model, &dispatch.key_alias,
-                            want_stream, 502, started, None, Some("EMPTY_MODEL_RESPONSE"),
-                        );
+                        emit("failed", provider_id.as_str(), &effective_model, &dispatch.key_alias, want_stream, 502, None, Some("EMPTY_MODEL_RESPONSE"));
                         ErrorSourceFacts {
                             kind: ErrorSourceKind::EmptyResponse502, status: Some(502),
                             has_remaining_candidate: has_remaining, provider_id: Some(provider_id),
@@ -864,70 +862,67 @@ pub async fn handle_proxy_request_with_context(
             ProviderAttemptOutcome::UpstreamHttpError { status, body } => {
                 let hint = sanitize_error_hint(&body);
                 capture(provider_id.as_str(), &effective_model, status, &hint, &attempt_body, &body);
-                log_event(
-                    &state.event_ring,
-                    "failed", req_seq, state.server.id().as_str(), state.server.port(),
-                    entry_protocol, &classified.primary_pool, project.as_deref(), color_key.as_deref(),
-                    session_key.as_deref(),
-                    provider_id.as_str(), &effective_model, &dispatch.key_alias,
-                    want_stream, status, started, None, Some(hint.as_str()),
-                );
-                if status == 404 {
+                emit("failed", provider_id.as_str(), &effective_model, &dispatch.key_alias, want_stream, status, None, Some(hint.as_str()));
+                if maybe_local_overload_sleep(&state, &provider_id, &dispatch.key_alias, Some(status), has_remaining).await {
+                    exec_state = match retry_route(exec_state) { Ok(n) => n, Err(o) => return o };
+                    continue;
+                }
+                let prov_cfg = state.manifest.provider(&provider_id);
+                let disp = classify_upstream_error(Some(status), &body);
+                if disp.kind == UpstreamErrorKind::ModelNotFound {
                     state.health_store.mark_model_unavailable(&provider_id, &effective_model, 300_000);
                     failed_models.push((provider_id.clone(), effective_model.clone()));
-                    if let Some(fallback_model) = state
-                        .manifest
-                        .provider(&provider_id)
-                        .and_then(|cfg| next_failover_model(cfg, &provider_id, &failed_models))
-                    {
-                        model_overrides.insert(provider_id, fallback_model.to_owned());
-                        exec_state = match retry_route(exec_state) {
-                            Ok(next) => next,
-                            Err(outcome) => return outcome,
-                        };
+                    if let Some(fb) = prov_cfg.and_then(|c| next_failover_model(c, &provider_id, &failed_models)) {
+                        model_overrides.insert(provider_id, fb.to_owned());
+                        exec_state = match retry_route(exec_state) { Ok(n) => n, Err(o) => return o };
                         continue;
                     }
-                } else if is_content_policy_403(status, &body) || is_turn_limit_400(status, &body) {
+                } else if disp.kind == UpstreamErrorKind::HealthNeutralRequestScoped {
                     if has_remaining {
                         apply_recovery_directive(&state, &mut excluded_providers, Some(provider_id), None, session_key.as_deref());
-                        exec_state = match retry_route(exec_state) {
-                            Ok(next) => next,
-                            Err(outcome) => return outcome,
-                        };
+                        exec_state = match retry_route(exec_state) { Ok(n) => n, Err(o) => return o };
                         continue;
                     }
-                } else if status == 401 || status == 403 {
-                    state.health_store.mark_key_cooldown(&provider_id, &dispatch.key_alias, 300_000);
-                    let has_sibling = state.manifest.provider(&provider_id).is_some_and(|cfg| {
-                        provider_has_healthy_sibling_key(cfg, &provider_id, &dispatch.key_alias, &state.health_store)
-                    });
-                    if has_sibling {
+                } else {
+                    if disp.key_cooldown_ms > 0 {
+                        state.health_store.mark_key_cooldown(&provider_id, &dispatch.key_alias, disp.key_cooldown_ms);
+                    }
+                    let has_sib = prov_cfg.is_some_and(|c| provider_has_healthy_sibling_key(c, &provider_id, &dispatch.key_alias, &state.health_store));
+                    if disp.prefer_sibling_key && has_sib && sibling_retries < 3 {
+                        sibling_retries += 1;
+                        if disp.apply_conflict_backoff || last_failed_provider.as_ref() == Some(&provider_id) {
+                            sleep_if_budget(request_deadline, resolve_consecutive_error_backoff_ms(sibling_retries)).await;
+                        }
+                        last_failed_provider = Some(provider_id.clone());
                         clear_pin_if_matches(&state, &provider_id, session_key.as_deref());
-                        exec_state = match retry_route(exec_state) {
-                            Ok(next) => next,
-                            Err(outcome) => return outcome,
-                        };
+                        exec_state = match retry_route(exec_state) { Ok(n) => n, Err(o) => return o };
                         continue;
                     }
-                } else if status == 429 {
-                    state.health_store.mark_key_cooldown(&provider_id, &dispatch.key_alias, 60_000);
+                    sibling_retries = 0;
+                    let _ = state.health_store.apply_failure_cooldown(&provider_id, disp.provider_cooldown_floor_ms);
+                    if disp.apply_conflict_backoff {
+                        conflict_streak = conflict_streak.saturating_add(1);
+                        if conflict_streak >= 2 {
+                            sleep_if_budget(request_deadline, resolve_consecutive_error_backoff_ms(conflict_streak - 1)).await;
+                        }
+                    }
+                    last_failed_provider = Some(provider_id.clone());
+                    if has_remaining {
+                        apply_recovery_directive(&state, &mut excluded_providers, Some(provider_id), None, session_key.as_deref());
+                        exec_state = match retry_route(exec_state) { Ok(n) => n, Err(o) => return o };
+                        continue;
+                    }
                 }
-                ErrorSourceFacts {
-                    kind: ErrorSourceKind::UpstreamHttp, status: Some(status),
-                    has_remaining_candidate: has_remaining, provider_id: Some(provider_id),
-                }
+                ErrorSourceFacts { kind: ErrorSourceKind::UpstreamHttp, status: Some(status), has_remaining_candidate: has_remaining, provider_id: Some(provider_id) }
             }
             ProviderAttemptOutcome::TransportError { message } => {
                 let hint = sanitize_error_hint(&message);
                 capture(provider_id.as_str(), &effective_model, 502, &hint, &attempt_body, &message);
-                log_event(
-                    &state.event_ring,
-                    "failed", req_seq, state.server.id().as_str(), state.server.port(),
-                    entry_protocol, &classified.primary_pool, project.as_deref(), color_key.as_deref(),
-                    session_key.as_deref(),
-                    provider_id.as_str(), &effective_model, &dispatch.key_alias,
-                    want_stream, 502, started, None, Some(hint.as_str()),
-                );
+                emit("failed", provider_id.as_str(), &effective_model, &dispatch.key_alias, want_stream, 502, None, Some(hint.as_str()));
+                if maybe_local_overload_sleep(&state, &provider_id, &dispatch.key_alias, None, has_remaining).await {
+                    exec_state = match retry_route(exec_state) { Ok(n) => n, Err(o) => return o };
+                    continue;
+                }
                 transport_facts(has_remaining, provider_id)
             }
         };
