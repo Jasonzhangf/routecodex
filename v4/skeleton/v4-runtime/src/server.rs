@@ -403,7 +403,7 @@ async fn post_images_generations(
 }
 
 fn build_router(state: Arc<AppState>) -> Router {
-    Router::new()
+    let base = Router::new()
         .route("/health", get(get_health))
         .route("/v1/models", get(get_models))
         .route("/_routecodex/inspect", get(get_inspect))
@@ -420,8 +420,8 @@ fn build_router(state: Arc<AppState>) -> Router {
             json_proxy_route(WireProtocol::AnthropicMessages),
         )
         .route("/v1/images/generations", post(post_images_generations))
-        .route("/v1beta/models/*model_action", post(post_gemini_models))
-        .with_state(state)
+        .route("/v1beta/models/*model_action", post(post_gemini_models));
+    crate::webui::attach_webui_routes(base).with_state(state)
 }
 
 async fn write_all_raw(writer: &OwnedWriteHalf, data: &[u8]) -> std::io::Result<()> {
@@ -560,6 +560,7 @@ pub async fn run_server(
     let shared_health = Arc::new(HealthStore::new());
     let shared_cont = Arc::new(ContinuationStore::default());
     let shared_slots = Arc::new(crate::slot_store::SlotStore::new());
+    let shared_events = Arc::new(crate::event_ring::EventRing::default());
 
     let mut tasks: Vec<JoinHandle<()>> = Vec::with_capacity(servers.len() * 2);
     for srv in servers {
@@ -569,6 +570,7 @@ pub async fn run_server(
             shared_health.clone(),
             shared_cont.clone(),
             shared_slots.clone(),
+            shared_events.clone(),
             effective_generation,
             effective_supervisor_pid,
         ));

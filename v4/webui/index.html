@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RouteCodex V4 Workbench</title>
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <div class="app-shell" id="app-shell">
+    <div class="backdrop" id="drawer-backdrop"></div>
+    <aside class="sidebar" aria-label="Primary navigation">
+      <div class="brand">
+        <span class="brand-name">RouteCodex V4</span>
+        <span class="brand-tag" id="brand-gen">gen -</span>
+      </div>
+      <nav class="nav-list" id="nav-list"></nav>
+      <div class="sidebar-foot">
+        <div class="meta-line"><span>supervisor</span><span id="meta-pid">-</span></div>
+        <div class="meta-line"><span>mode</span><span id="meta-mode">read-only</span></div>
+        <div class="meta-line"><span>updated</span><span id="meta-updated">-</span></div>
+      </div>
+    </aside>
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" class="ctrl-btn menu-btn" id="menu-btn" aria-label="Toggle menu">Menu</button>
+          <h1 class="view-title" id="view-title">Overview</h1>
+        </div>
+        <div class="topbar-actions">
+          <input type="search" class="search-input" id="search-input" placeholder="筛选..." aria-label="Filter rows">
+          <button type="button" class="ctrl-btn" id="auto-btn" aria-pressed="true">Auto 5s</button>
+          <button type="button" class="ctrl-btn" id="refresh-btn">Refresh</button>
+          <button type="button" class="ctrl-btn" id="theme-btn">Light</button>
+        </div>
+      </header>
+      <main class="content" id="view-root"></main>
+    </div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

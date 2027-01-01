@@ -72,6 +72,17 @@ enum TopCommand {
         #[arg(long = "state-dir")]
         state_dir: Option<PathBuf>,
     },
+    /// Serve the read-only V4 WebUI workbench on a dedicated local port.
+    Webui {
+        #[arg(long = "bind", default_value = "127.0.0.1:8777")]
+        bind: String,
+        #[arg(short = 'c', long = "config")]
+        config: Option<PathBuf>,
+        #[arg(long = "upstream")]
+        upstream: Option<String>,
+        #[arg(long = "state-dir")]
+        state_dir: Option<PathBuf>,
+    },
     Config {
         #[command(subcommand)]
         command: ConfigCommand,
@@ -494,6 +505,40 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        TopCommand::Webui {
+            bind,
+            config,
+            upstream,
+            state_dir,
+        } => {
+            let cfg = match resolve_config_path(config) {
+                Ok(path) => path,
+                Err(err) => {
+                    eprintln!("{err}");
+                    return ExitCode::from(1);
+                }
+            };
+            let resolved_state_dir = resolve_state_dir(state_dir).ok();
+            let runtime = match build_runtime() {
+                Ok(rt) => rt,
+                Err(err) => {
+                    eprintln!("{err}");
+                    return ExitCode::from(1);
+                }
+            };
+            match runtime.block_on(v4_runtime::webui::run_standalone_webui(
+                &bind,
+                &cfg,
+                upstream,
+                resolved_state_dir,
+            )) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("{err}");
+                    ExitCode::from(1)
+                }
+            }
+        }
         TopCommand::Config {
             command: ConfigCommand::Check { config },
         } => match v4_runtime::run_config_check(&config) {

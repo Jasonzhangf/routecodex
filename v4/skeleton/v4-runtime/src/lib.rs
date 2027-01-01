@@ -5,11 +5,13 @@ pub mod access_log;
 pub mod candidate_plan;
 pub mod continuation_store;
 pub mod driver;
+pub mod event_ring;
 pub mod images;
 pub mod server;
 pub mod slot_store;
 pub mod watch;
 pub mod watch_format;
+pub mod webui;
 pub mod ws;
 
 pub use v4_ontology::states::{
