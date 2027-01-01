@@ -34,11 +34,12 @@ impl Drop for AbortEntryGuard {
     }
 }
 
-async fn get_health() -> impl IntoResponse {
+async fn get_health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(json!({
         "status": "ok",
-        "version": "v4-m2",
-        "generation": 1
+        "version": "v4-m3",
+        "generation": state.generation,
+        "supervisor_pid": state.supervisor_pid
     }))
 }
 
@@ -274,7 +275,11 @@ async fn relay_connection(client: TcpStream, inner_addr: SocketAddr, state: Arc<
 }
 
 /// Run the V4 HTTP/WS server in foreground using the primary enabled server configuration.
-pub async fn run_server(manifest: ConfigManifest) -> Result<(), String> {
+pub async fn run_server(
+    manifest: ConfigManifest,
+    generation: u64,
+    supervisor_pid: u32,
+) -> Result<(), String> {
     let primary = manifest
         .primary_server()
         .ok_or_else(|| "CFG_NO_ENABLED_SERVER: no enabled server in manifest".to_owned())?;
@@ -289,7 +294,17 @@ pub async fn run_server(manifest: ConfigManifest) -> Result<(), String> {
         .local_addr()
         .map_err(|err| format!("SERVER_INNER_ADDR_FAILED: {err}"))?;
 
-    let state = Arc::new(AppState::new(manifest));
+    let effective_generation = if generation == 0 { 1 } else { generation };
+    let effective_supervisor_pid = if supervisor_pid == 0 {
+        std::process::id()
+    } else {
+        supervisor_pid
+    };
+    let state = Arc::new(AppState::new(
+        manifest,
+        effective_generation,
+        effective_supervisor_pid,
+    ));
     let router = build_router(state.clone());
     let axum_task = tokio::spawn(async move {
         let _ = axum::serve(
@@ -299,7 +314,34 @@ pub async fn run_server(manifest: ConfigManifest) -> Result<(), String> {
         .await;
     });
 
-    tracing::info!(%bind_addr, "rccv4 server listening");
+    tracing::info!(
+        %bind_addr,
+        generation = effective_generation,
+        supervisor_pid = effective_supervisor_pid,
+        "rccv4 server listening"
+    );
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = signal(SignalKind::terminate())
+            .map_err(|err| format!("SERVER_SIGTERM_HOOK_FAILED: {err}"))?;
+        loop {
+            tokio::select! {
+                _ = sigterm.recv() => {
+                    tracing::info!(generation = effective_generation, "rccv4 child received SIGTERM");
+                    break;
+                }
+                accepted = outer_listener.accept() => {
+                    let Ok((client, _)) = accepted else {
+                        break;
+                    };
+                    let conn_state = state.clone();
+                    tokio::spawn(relay_connection(client, inner_addr, conn_state));
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
     loop {
         let Ok((client, _)) = outer_listener.accept().await else {
             break;

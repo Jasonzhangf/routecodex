@@ -21,6 +21,7 @@ uuid.workspace = true
 v4-compat = { path = "../../operators/v4-compat" }
 v4-config = { path = "../../config/v4-config" }
 v4-error = { path = "../../operators/v4-error" }
+v4-lifecycle = { path = "../../operators/v4-lifecycle" }
 v4-ontology = { path = "../../operators/v4-ontology" }
 v4-protocol = { path = "../../operators/v4-protocol" }
 v4-router = { path = "../../operators/v4-router" }

@@ -18,6 +18,7 @@ fi
 
 SCRATCH_DIR="${SCRATCH_BASE}/${RUN_ID}"
 ISO_HOME="${SCRATCH_DIR}/home"
+STATE_DIR="${SCRATCH_DIR}/state"
 EVIDENCE_DIR="${EVIDENCE_BASE}/${RUN_ID}"
 BIN_PATH="${RCCV4_BIN:-${CARGO_TARGET_DIR:-${V4_ROOT}/target}/debug/rccv4}"
 MOCK_PID=""
@@ -36,7 +37,12 @@ stop_pid() {
 }
 
 cleanup_procs() {
+  local state_file="${STATE_DIR}/supervisor-state.json" child_pid=""
+  if [[ -f "${state_file}" ]]; then
+    child_pid="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("child_pid",""))' "${state_file}" 2>/dev/null || true)"
+  fi
   stop_pid "${SERVER_PID}"
+  stop_pid "${child_pid}"
   stop_pid "${MOCK_PID}"
   [[ -f "${SCRATCH_DIR}/server.pid" ]] && stop_pid "$(cat "${SCRATCH_DIR}/server.pid" 2>/dev/null || true)"
   [[ -f "${SCRATCH_DIR}/mock.pid" ]] && stop_pid "$(cat "${SCRATCH_DIR}/mock.pid" 2>/dev/null || true)"
@@ -50,13 +56,13 @@ pick_free_port() {
 }
 
 do_launch() {
-  mkdir -p "${ISO_HOME}" "${EVIDENCE_DIR}" "${SCRATCH_BASE}"
+  mkdir -p "${ISO_HOME}" "${STATE_DIR}" "${EVIDENCE_DIR}" "${SCRATCH_BASE}"
   echo "${RUN_ID}" > "${RUN_ID_FILE}"
   if [[ -z "${RCCV4_BIN:-}" ]]; then
     cargo build --manifest-path "${V4_ROOT}/Cargo.toml" -p v4-runtime --bin rccv4
   fi
   test -x "${BIN_PATH}"
-  printf 'run_id=%s\nbinary=%s\niso_home=%s\n' "${RUN_ID}" "${BIN_PATH}" "${ISO_HOME}" > "${EVIDENCE_DIR}/binary-identity.txt"
+  printf 'run_id=%s\nbinary=%s\niso_home=%s\nstate_dir=%s\n' "${RUN_ID}" "${BIN_PATH}" "${ISO_HOME}" "${STATE_DIR}" > "${EVIDENCE_DIR}/binary-identity.txt"
 }
 
 do_doctor() {
@@ -67,7 +73,7 @@ do_doctor() {
   case "${ISO_HOME}" in
     */.rcc*|/tmp/*) echo "DOCTOR_FAIL: unsafe home" >&2; exit 1 ;;
   esac
-  printf '{"status":"ok","binary":"%s","iso_home":"%s"}\n' "${BIN_PATH}" "${ISO_HOME}" > "${EVIDENCE_DIR}/doctor.json"
+  printf '{"status":"ok","binary":"%s","iso_home":"%s","state_dir":"%s"}\n' "${BIN_PATH}" "${ISO_HOME}" "${STATE_DIR}" > "${EVIDENCE_DIR}/doctor.json"
 }
 
 write_fixtures() {
@@ -173,12 +179,30 @@ post_json() {
 
 start_server() {
   local cfg="$1" port="$2" log_tag="$3"
-  HOME="${ISO_HOME}" ROUTECODEX_V4_STATE_DIR="${SCRATCH_DIR}" \
-    "${BIN_PATH}" server start -c "${cfg}" \
+  rm -rf "${STATE_DIR}"; mkdir -p "${STATE_DIR}"
+  HOME="${ISO_HOME}" "${BIN_PATH}" server start -c "${cfg}" --state-dir "${STATE_DIR}" \
     > "${EVIDENCE_DIR}/${log_tag}.stdout" 2> "${EVIDENCE_DIR}/${log_tag}.stderr" &
   SERVER_PID=$!
   echo "${SERVER_PID}" > "${SCRATCH_DIR}/server.pid"
   wait_for_health "http://127.0.0.1:${port}/health"
+  for _ in $(seq 1 50); do
+    test -f "${STATE_DIR}/supervisor-state.json" && return 0
+    sleep 0.05
+  done
+  echo "DRIVE_FAIL: supervisor-state.json did not appear at ${STATE_DIR}" >&2; exit 1
+}
+
+stop_supervised() {
+  local tag="$1" sup_pid="${SERVER_PID}"
+  run_expect "${tag}" zero "${BIN_PATH}" server stop --state-dir "${STATE_DIR}"
+  if [[ -n "${sup_pid}" ]]; then
+    for _ in $(seq 1 20); do
+      kill -0 "${sup_pid}" 2>/dev/null || { SERVER_PID=""; return 0; }
+      sleep 0.05
+    done
+    echo "DRIVE_FAIL(${tag}): supervisor PID ${sup_pid} still alive after stop" >&2; exit 1
+  fi
+  SERVER_PID=""
 }
 
 verify_evidence() {
@@ -186,8 +210,20 @@ verify_evidence() {
 import json, pathlib, sys
 ev = pathlib.Path(sys.argv[1])
 reqs = [json.loads(line) for line in pathlib.Path(sys.argv[2]).read_text().splitlines() if line.strip()]
-health = json.loads((ev / "health.body").read_text())
-assert health["status"] == "ok" and health["version"] == "v4-m2" and health["generation"] == 1, health
+
+h1 = json.loads((ev / "health.body").read_text())
+assert h1["status"] == "ok" and h1["version"] == "v4-m3" and h1["generation"] == 1 and h1["supervisor_pid"] > 0, h1
+sup_pid = h1["supervisor_pid"]
+st1 = json.loads((ev / "status-gen1.stdout").read_text())
+assert st1["alive"] is True and st1["generation"] == 1 and st1["supervisor_pid"] == sup_pid, st1
+rs2 = json.loads((ev / "restart-gen2.stdout").read_text())
+assert rs2["generation"] == 2 and rs2["supervisor_pid"] == sup_pid, rs2
+h2 = json.loads((ev / "health-gen2.body").read_text())
+assert h2["status"] == "ok" and h2["version"] == "v4-m3" and h2["generation"] == 2 and h2["supervisor_pid"] == sup_pid, h2
+assert (ev / "post-restart-chat.meta").read_text().startswith("200") and "CHAT_JSON_OK" in (ev / "post-restart-chat.body").read_text()
+stopped = json.loads((ev / "stop.stdout").read_text())
+assert stopped.get("status") == "stopped", stopped
+
 inspect = json.loads((ev / "inspect.body").read_text())
 assert inspect["object_count"] == 10 and len(inspect["objects"]) == 10 and "provider_health" in inspect, inspect
 
@@ -253,12 +289,14 @@ summary = {
     "run_id": sys.argv[3], "status": "pass",
     "checks": [
         "config-valid", "config-oauth-rejected", "config-bad-protocol", "config-missing-default",
-        "ontology-inspect", "server-health", "server-inspect", "chat-json-forwarding",
-        "chat-sse-forwarding", "responses-json", "responses-sse", "messages-json", "messages-sse",
-        "gemini-json", "relay-cross-protocol", "compat-deepseek-console", "tool-harvest-structured",
-        "responses-ws", "failover-empty-200", "failover-500", "failover-429-abort",
+        "ontology-inspect", "server-health", "server-inspect", "lifecycle-status-gen1",
+        "lifecycle-restart-gen2", "lifecycle-post-restart-chat", "lifecycle-stop-clean",
+        "chat-json-forwarding", "chat-sse-forwarding", "responses-json", "responses-sse",
+        "messages-json", "messages-sse", "gemini-json", "relay-cross-protocol",
+        "compat-deepseek-console", "tool-harvest-structured", "responses-ws",
+        "failover-empty-200", "failover-500", "failover-429-abort",
     ],
-    "mock_request_count": len(reqs), "abort_meta": abort_meta,
+    "supervisor_pid": sup_pid, "mock_request_count": len(reqs), "abort_meta": abort_meta,
 }
 (ev / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
 PY
@@ -288,6 +326,7 @@ drive_http_suite() {
   base="http://127.0.0.1:${server_port}"
   curl -sf --max-time 3 "${base}/health" > "${EVIDENCE_DIR}/health.body"
   curl -sf --max-time 3 "${base}/_routecodex/inspect" > "${EVIDENCE_DIR}/inspect.body"
+  run_expect "status-gen1" zero "${BIN_PATH}" server status --state-dir "${STATE_DIR}"
 
   post_json "${base}/v1/chat/completions" '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_JSON"}]}' "${EVIDENCE_DIR}/chat-json.body" "${EVIDENCE_DIR}/chat-json.meta"
   post_json "${base}/v1/chat/completions" '{"model":"m1","stream":true,"messages":[{"role":"user","content":"SCENARIO_SSE"}]}' "${EVIDENCE_DIR}/chat-sse.body" "${EVIDENCE_DIR}/chat-sse.meta"
@@ -305,12 +344,16 @@ drive_http_suite() {
   post_json "${base}/v1/chat/completions" '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_EMPTY"}]}' "${EVIDENCE_DIR}/failover-empty.body" "${EVIDENCE_DIR}/failover-empty.meta"
   post_json "${base}/v1/chat/completions" '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_500"}]}' "${EVIDENCE_DIR}/failover-500.body" "${EVIDENCE_DIR}/failover-500.meta"
 
-  stop_pid "${SERVER_PID}"; SERVER_PID=""
+  run_expect "restart-gen2" zero "${BIN_PATH}" server restart --state-dir "${STATE_DIR}"
+  curl -sf --max-time 3 "${base}/health" > "${EVIDENCE_DIR}/health-gen2.body"
+  post_json "${base}/v1/chat/completions" '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_JSON"}]}' "${EVIDENCE_DIR}/post-restart-chat.body" "${EVIDENCE_DIR}/post-restart-chat.meta"
+  stop_supervised "stop"
+
   start_server "${compat_cfg}" "${server_port}" "server-compat"
   post_json "${base}/v1/chat/completions" '{"model":"m1","store":true,"max_completion_tokens":123,"messages":[{"role":"user","content":"SCENARIO_COMPAT_DEEPSEEK"}]}' "${EVIDENCE_DIR}/compat-deepseek.body" "${EVIDENCE_DIR}/compat-deepseek.meta"
   post_json "${base}/v1/messages" '{"model":"m1","max_tokens":64,"messages":[{"role":"user","content":"SCENARIO_RELAY_MSG"}]}' "${EVIDENCE_DIR}/relay-messages.body" "${EVIDENCE_DIR}/relay-messages.meta"
+  stop_supervised "stop-compat"
 
-  stop_pid "${SERVER_PID}"; SERVER_PID=""
   start_server "${live_cfg}" "${server_port}" "server-429"
   post_json "${base}/v1/chat/completions" '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_429_ALL"}]}' "${EVIDENCE_DIR}/failover-429-abort.body" "${EVIDENCE_DIR}/failover-429-abort.meta"
 
