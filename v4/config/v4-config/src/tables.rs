@@ -8,10 +8,17 @@ use pipeline_runtime::operators::{cmp, lut};
 /// Supported inbound entry protocol identifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryProtocol {
-    OpenAiChat,
-    OpenAiResponses,
-    AnthropicMessages,
-    GeminiChat,
+    OpenAiChat = 0,
+    OpenAiResponses = 1,
+    AnthropicMessages = 2,
+    GeminiChat = 3,
+}
+
+impl EntryProtocol {
+    /// Return the canonical wire label via const-indexed lookup into `ENTRY_PROTOCOLS`.
+    pub const fn as_str(&self) -> &'static str {
+        ENTRY_PROTOCOLS[*self as usize].0
+    }
 }
 
 // @table:protocols id=v4.protocols.entry_endpoints object=ConfigManifest
@@ -21,6 +28,8 @@ pub const ENTRY_PROTOCOLS: &[(&str, EntryProtocol)] = &[
     ("anthropic-messages", EntryProtocol::AnthropicMessages),
     ("gemini-chat", EntryProtocol::GeminiChat),
 ];
+
+const _: () = assert!(ENTRY_PROTOCOLS.len() == 4);
 
 /// Exhaustive admission verdict for a single provider auth entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

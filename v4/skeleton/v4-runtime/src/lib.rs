@@ -1,6 +1,9 @@
 // @chip:circuit-pure
 //! RouteCodex V4 runtime composition root.
 
+pub mod driver;
+pub mod server;
+
 pub use v4_ontology::states::{
     RequestExecutionAction, RequestExecutionEvent, RequestExecutionState, WsSessionAction,
     WsSessionEvent, WsSessionState, REQUEST_EXECUTION_TRANSITIONS, WS_SESSION_TRANSITIONS,

@@ -2,6 +2,11 @@
   "files": [
     { "path": "config/v4-config/src/schema.rs", "reason": "External TOML serde deserialization ACL boundary" },
     { "path": "config/v4-config/src/io.rs", "reason": "Thin disk read IO shell feeding ConfigPublishDag" },
+    { "path": "operators/v4-router/src/health_store.rs", "reason": "Thin Mutex store shell holding ProviderHealth states updated via FSM table" },
+    { "path": "operators/v4-transport/src/credentials.rs", "reason": "Thin env and file IO shell resolving static credentials" },
+    { "path": "operators/v4-transport/src/http_client.rs", "reason": "Thin reqwest HTTP/SSE upstream buffering shell consuming DispatchAuth" },
+    { "path": "skeleton/v4-runtime/src/driver.rs", "reason": "Thin external retry loop driving RequestExecution FSM and SESE circuits" },
+    { "path": "skeleton/v4-runtime/src/server.rs", "reason": "Thin Axum HTTP/SSE listener and route dispatch shell" },
     { "path": "skeleton/v4-runtime/src/main.rs", "reason": "Thin CLI argument dispatch and stdout/stderr shell" }
   ]
 }

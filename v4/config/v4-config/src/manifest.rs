@@ -4,10 +4,12 @@
 //! Every managed typestate container holds private fields only, omits
 //! `Deserialize` and `Default`, and can only be constructed within `v4-config`.
 
+use crate::compiled::{CompiledProvider, CompiledServer};
 use crate::schema::RawConfigToml;
+use pipeline_runtime::operators::{cmp, lut};
 use serde::Serialize;
 use std::fmt;
-use v4_ontology::sealed::{ProviderId, SealedState, ServerId};
+use v4_ontology::sealed::{ProviderId, SealedState};
 use v4_ontology::states::ConfigManifestState;
 
 /// Structured configuration rejection error carrying a stable code and message.
@@ -94,12 +96,12 @@ impl ConfigSchemaValidated {
 
 #[derive(Debug)]
 pub(crate) struct ManifestResources {
-    server_ids: Vec<ServerId>,
-    provider_ids: Vec<ProviderId>,
+    servers: Vec<CompiledServer>,
+    providers: Vec<CompiledProvider>,
     endpoints: Vec<String>,
 }
 
-/// Stage 3 typestate: validated identifier registry ready for publication.
+/// Stage 3 typestate: validated identifier and compiled topology registry ready for publication.
 #[derive(Debug)]
 pub struct ConfigResourceRegistry {
     resources: ManifestResources,
@@ -108,15 +110,15 @@ pub struct ConfigResourceRegistry {
 
 impl ConfigResourceRegistry {
     pub(crate) fn new(
-        server_ids: Vec<ServerId>,
-        provider_ids: Vec<ProviderId>,
+        servers: Vec<CompiledServer>,
+        providers: Vec<CompiledProvider>,
         endpoints: Vec<String>,
         state: SealedState<ConfigManifestState>,
     ) -> Self {
         Self {
             resources: ManifestResources {
-                server_ids,
-                provider_ids,
+                servers,
+                providers,
                 endpoints,
             },
             state,
@@ -143,12 +145,40 @@ impl ConfigManifest {
         Self { resources, state }
     }
 
+    pub fn servers(&self) -> &[CompiledServer] {
+        &self.resources.servers
+    }
+
+    pub fn providers(&self) -> &[CompiledProvider] {
+        &self.resources.providers
+    }
+
+    pub fn provider(&self, id: &ProviderId) -> Option<&CompiledProvider> {
+        lut::lookup_unique(&self.resources.providers, |candidate| {
+            cmp::eq(candidate.id(), id)
+        })
+        .ok()
+    }
+
+    pub fn primary_server(&self) -> Option<&CompiledServer> {
+        let primary_id = lut::pla_ordered(
+            &self.resources.servers,
+            CompiledServer::enabled,
+            |server| Ok(server.id().clone()),
+        )
+        .ok()?;
+        lut::lookup_unique(&self.resources.servers, |server| {
+            cmp::eq(server.id(), &primary_id)
+        })
+        .ok()
+    }
+
     pub fn server_count(&self) -> usize {
-        self.resources.server_ids.len()
+        self.resources.servers.len()
     }
 
     pub fn provider_count(&self) -> usize {
-        self.resources.provider_ids.len()
+        self.resources.providers.len()
     }
 
     pub fn endpoints(&self) -> &[String] {

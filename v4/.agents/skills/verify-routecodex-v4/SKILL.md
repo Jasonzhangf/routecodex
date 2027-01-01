@@ -1,6 +1,6 @@
 ---
 name: verify-routecodex-v4
-description: "RouteCodex V4 隔离实证验证：以独立 HOME 与临时目录通过 rccv4 公开 CLI 验证配置校验、静态凭证准入（拒绝 oauth 刷新）与 10 本体表巡检，清理 scratch 后保留证据。"
+description: "RouteCodex V4 隔离实证验证：以独立 HOME、临时目录与随机回环端口通过 rccv4 CLI 和 HTTP 入口验证配置校验、静态凭证准入、10 本体表巡检、/health、/_routecodex/inspect、Chat JSON/SSE 转发及错误切换与 429 全耗尽中止，精确清理 PID 与 scratch 后保留证据。"
 ---
 
 # RouteCodex V4 隔离实证验证
@@ -17,17 +17,24 @@ description: "RouteCodex V4 隔离实证验证：以独立 HOME 与临时目录�
 
 ## Drive
 
-仅通过公开 CLI 驱动（`rccv4 config check -c <file>` 与 `rccv4 ontology inspect`），覆盖合法多协议静态配置、`oauth` 刷新拒绝、未知协议拒绝、缺失 `default` 路由池拒绝与 10 对象清单检查。
+1. 通过公开 CLI 驱动 `rccv4 config check -c <file>` 与 `rccv4 ontology inspect`，覆盖合法配置、`oauth` 拒绝、未知协议拒绝、缺失 `default` 路由池拒绝与 10 对象清单检查。
+2. 在空闲回环端口启动受控 Python mock 上游与隔离 `rccv4 server start -c <cfg>`，通过 HTTP 公开入口驱动：
+   - `GET /health` 与 `GET /_routecodex/inspect`
+   - `POST /v1/chat/completions` JSON 与 `stream: true` SSE（校验 `data: [DONE]` 与 `mock-requests.jsonl`）
+   - `p1` HTTP 500 -> `p2` 200、`p1` 空 200 -> 内部 502 -> `p2` 200、`p1`/`p2` 双 429 全耗尽中止连接（不泄露 HTTP 429 或原始错误正文）。
 
 ## Evidence
 
-所有 stdout/stderr、退出码与 `summary.json` 独立落盘到 `v4/.appsdk-control/verification/routecodex-v4/evidence/<run-id>/`，与 `scratch` 目录物理分离。
+所有 stdout/stderr、HTTP 响应、`mock-requests.jsonl`、退出码与 `summary.json` 独立落盘到 `v4/.appsdk-control/verification/routecodex-v4/evidence/<run-id>/`，与 `scratch` 目录物理分离。
 
 ## Cleanup
 
-精确删除本次 `scratch` 目录与 `.current-run-id`，并校验 `evidence/<run-id>/summary.json` 在清理后仍存活。
+通过 `trap EXIT` 精确终止本次拉起的 mock 与 `rccv4` PID（零 `pkill`/`killall`），删除本次 `scratch` 目录与 `.current-run-id`，并校验 `evidence/<run-id>/summary.json` 在清理后仍存活。
 
 ## Feature 地图
 
 - [features/README.md](features/README.md)
 - [features/config-validation.md](features/config-validation.md)
+- [features/server-health.md](features/server-health.md)
+- [features/chat-forwarding.md](features/chat-forwarding.md)
+- [features/error-failover.md](features/error-failover.md)

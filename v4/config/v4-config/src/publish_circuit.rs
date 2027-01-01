@@ -2,6 +2,7 @@
 //! SESE 4-chip typed circuit publishing a sealed `ConfigManifest` from raw TOML.
 
 use crate::auth_circuit::{validate_provider_auth, V4ConfigAuthColdPolicy};
+use crate::compiled::{compile_provider, compile_server};
 use crate::manifest::{
     ConfigError, ConfigManifest, ConfigParsed, ConfigRawSource, ConfigResourceRegistry,
     ConfigSchemaValidated,
@@ -13,7 +14,7 @@ use pipeline_runtime::operators::fsm::TransitionRow;
 use pipeline_runtime::operators::{cmp, logic, mux};
 use std::collections::BTreeSet;
 use v4_ontology::l0::{l0_fsm_transition, V4L0FsmTransitionPolicy};
-use v4_ontology::sealed::{ProviderId, SealedState, ServerId};
+use v4_ontology::sealed::SealedState;
 use v4_ontology::states::{
     ConfigManifestAction, ConfigManifestEvent, ConfigManifestState, CONFIG_MANIFEST_TRANSITIONS,
 };
@@ -261,25 +262,17 @@ fn build_config_04(
 ) -> Result<Result<ConfigResourceRegistry, ConfigError>, String> {
     let outcome = validated.and_then(|stage| {
         let (raw, state) = stage.into_parts();
-        let server_ids = raw
-            .servers
-            .keys()
-            .map(|name| {
-                ServerId::parse(name).map_err(|code| {
-                    ConfigError::new("CFG_INVALID_SERVER_ID", format!("{code}: `{name}`"))
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let provider_ids = raw
-            .providers
-            .keys()
-            .map(|name| {
-                ProviderId::parse(name).map_err(|code| {
-                    ConfigError::new("CFG_INVALID_PROVIDER_ID", format!("{code}: `{name}`"))
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
         check_route_references(&raw)?;
+        let providers = raw
+            .providers
+            .iter()
+            .map(|(name, cfg)| compile_provider(name, cfg))
+            .collect::<Result<Vec<_>, _>>()?;
+        let servers = raw
+            .servers
+            .iter()
+            .map(|(name, cfg)| compile_server(name, cfg))
+            .collect::<Result<Vec<_>, _>>()?;
         let endpoints: Vec<String> = raw
             .servers
             .values()
@@ -288,7 +281,7 @@ fn build_config_04(
             .into_iter()
             .collect();
         advance_manifest_state(policy, state, ConfigManifestEvent::RegistryOk)
-            .map(|next| ConfigResourceRegistry::new(server_ids, provider_ids, endpoints, next))
+            .map(|next| ConfigResourceRegistry::new(servers, providers, endpoints, next))
     });
     Ok(outcome)
 }
