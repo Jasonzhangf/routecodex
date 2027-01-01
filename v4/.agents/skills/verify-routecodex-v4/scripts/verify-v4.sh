@@ -446,6 +446,7 @@ drive_http_suite() {
   post_json "${base_a}/v1/chat/completions" '{"model":"m1","stream":true,"messages":[{"role":"user","content":"SCENARIO_STREAM_CHAT"}]}' "${EVIDENCE_DIR}/m6-stream-chat.body" "${EVIDENCE_DIR}/m6-stream-chat.meta"
   post_json "${base_a}/v1/chat/completions" '{"model":"m1","stream":true,"messages":[{"role":"user","content":"SCENARIO_STREAM_EMPTY_SSE"}]}' "${EVIDENCE_DIR}/m6-stream-empty.body" "${EVIDENCE_DIR}/m6-stream-empty.meta"
   run_expect "m6-watch" zero "${BIN_PATH}" watch -n 20 --no-wait --state-dir "${m6_state}"
+  run_expect "m6-watch-nocolor" zero "${BIN_PATH}" watch -n 20 --no-wait --no-color --state-dir "${m6_state}"
   run_expect "m6-watch-json" zero "${BIN_PATH}" watch -n 20 --no-wait --json --state-dir "${m6_state}"
   run_expect "m6-restart" zero "${BIN_PATH}" restart --state-dir "${m6_state}"
   curl -sf --max-time 3 "${base_a}/health" > "${EVIDENCE_DIR}/m6-health-a-g2.body"

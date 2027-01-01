@@ -266,11 +266,19 @@ def verify_m6(ev_dir_str, mock_log_str, port_a, port_b, port_c):
     assert gem_reqs, "missing SCENARIO_GEMINI_AUTH"
     assert gem_reqs[-1]["x_goog_api_key"] == "sk-m6-gem-secret", gem_reqs[-1]
 
-    # 8. watch -n 20 --no-wait renders V3-style aligned output; --json emits raw JSONL without secrets
+    # 8. watch defaults to V3-aligned 3-column ANSI colored output; --no-color strips ANSI; --json emits raw JSONL
     watch_out = (ev / "m6-watch.stdout").read_text(encoding="utf-8")
-    assert "[RouteCodexV4] Watching daemon" in watch_out, f"missing watch header:\n{watch_out}"
+    assert "[RouteCodexV4] Watching daemon log=" in watch_out, f"missing watch header:\n{watch_out}"
+    assert "\x1b[" in watch_out, f"expected ANSI color codes in default watch output:\n{watch_out!r}"
     assert "▶" in watch_out and "✅" in watch_out and "elapsedMs=" in watch_out, (
         f"missing V3-style watch markers:\n{watch_out}"
+    )
+    watch_nocolor_out = (ev / "m6-watch-nocolor.stdout").read_text(encoding="utf-8")
+    assert "\x1b[" not in watch_nocolor_out, (
+        f"unexpected ANSI escape in --no-color output:\n{watch_nocolor_out!r}"
+    )
+    assert "][" in watch_nocolor_out and "elapsedMs=" in watch_nocolor_out, (
+        f"missing 3-column prefix in --no-color output:\n{watch_nocolor_out}"
     )
     watch_json_out = (ev / "m6-watch-json.stdout").read_text(encoding="utf-8")
     json_lines = []
@@ -292,6 +300,7 @@ def verify_m6(ev_dir_str, mock_log_str, port_a, port_b, port_c):
     )
     for secret in ("sk-m6-p1", "sk-m6-p2", "sk-m6-ant-secret", "sk-m6-gem-secret", "sk-m6-img-secret"):
         assert secret not in watch_out, f"secret leaked into formatted watch output: {secret}"
+        assert secret not in watch_nocolor_out, f"secret leaked into --no-color watch output: {secret}"
         assert secret not in watch_json_out, f"secret leaked into watch --json output: {secret}"
 
     # 9. M7: --port single-port filter on disabled srv_canary persists across restart

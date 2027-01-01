@@ -16,7 +16,8 @@ pub use http_client::{
 };
 pub use sse_fold::fold_sse_to_completion_json;
 pub use stream_client::{
-    execute_streaming_attempt, extract_usage_from_value, is_deliverable_responses_item,
+    execute_streaming_attempt, extract_terminal_sse_error, extract_usage_from_value,
+    is_deliverable_responses_added_item, is_deliverable_responses_item,
 };
 pub use v4_ontology::sealed::DispatchAuth;
 pub use v4_ontology::states::{
@@ -473,15 +474,45 @@ mod tests {
         ));
 
         for kind in ["function_call", "custom_tool_call", "mcp_call", "web_search_call", "agent_message"] {
-            let added = format!(
+            let empty_added = format!(
                 r#"data: {{"type":"response.output_item.added","item":{{"type":"{kind}"}}}}"#
             );
-            assert!(stream_client::detect_deliverable_sse_line(&mut ev, &added), "added {kind}");
+            assert!(
+                !stream_client::detect_deliverable_sse_line(&mut ev, &empty_added),
+                "empty added {kind} must not commit prematurely"
+            );
             let done = format!(
                 r#"data: {{"type":"response.output_item.done","item":{{"type":"{kind}"}}}}"#
             );
             assert!(stream_client::detect_deliverable_sse_line(&mut ev, &done), "done {kind}");
         }
+        assert!(stream_client::detect_deliverable_sse_line(
+            &mut ev,
+            r#"data: {"type":"response.output_item.added","item":{"type":"function_call","arguments":"{\"a\":1}"}}"#,
+        ));
+        assert!(stream_client::detect_deliverable_sse_line(
+            &mut ev,
+            r#"data: {"type":"response.output_item.added","item":{"type":"custom_tool_call","input":"patch"}}"#,
+        ));
+        assert_eq!(
+            extract_terminal_sse_error(
+                Some("response.failed"),
+                &serde_json::json!({
+                    "type": "response.failed",
+                    "response": { "status": "failed", "error": { "code": "upstream_fail", "message": "boom" } }
+                }),
+            )
+            .as_deref(),
+            Some("code=upstream_fail message=boom")
+        );
+        assert_eq!(
+            extract_terminal_sse_error(
+                Some("error"),
+                &serde_json::json!({ "error": { "message": "stream broke" } }),
+            )
+            .as_deref(),
+            Some("stream broke")
+        );
         assert!(!stream_client::detect_deliverable_sse_line(
             &mut ev,
             r#"data: {"type":"response.output_item.added","item":{"type":"message","content":[]}}"#,
