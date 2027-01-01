@@ -75,7 +75,7 @@ use crate::candidate_plan::{
 };
 use crate::continuation_store::ContinuationStore;
 use crate::event_ring::{EventRing, RecentEvent};
-use crate::sample_capture::{capture_failed_sample, FailedSample};
+use crate::sample_capture::{capture_failed_sample_async, OwnedFailedSample};
 use crate::slot_store::{acquire_provider_slot, SlotStore};
 
 const MAX_ATTEMPTS: usize = 32;
@@ -586,11 +586,9 @@ pub async fn handle_proxy_request_with_context(
 
     let srv_port = state.server.port();
     let capture = |prov: &str, model: &str, status: u16, hint: &str, req: &Value, body: &str| {
-        capture_failed_sample(&FailedSample {
-            req_seq, port: srv_port, entry_protocol: entry_protocol.as_str(),
-            target_provider: prov, target_model: model, status, error_hint: hint,
-            request: req, error_body: body,
-        });
+        capture_failed_sample_async(OwnedFailedSample::from_parts(
+            req_seq, srv_port, entry_protocol.as_str(), prov, model, status, hint, req, body,
+        ));
     };
     let (effective_req_body, history_items) =
         bind_continuation_request(&state, entry_protocol, &req_body);

@@ -45,7 +45,7 @@ impl Drop for AbortEntryGuard {
 async fn get_health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(json!({
         "status": "ok",
-        "version": "v4-m7",
+        "version": env!("CARGO_PKG_VERSION"),
         "generation": state.generation,
         "supervisor_pid": state.supervisor_pid,
         "server_id": state.server.id().as_str(),

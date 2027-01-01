@@ -7,15 +7,27 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
 use serde_json::{json, Map, Value};
+use tokio::sync::Semaphore;
 
 use crate::access_log::{sanitize_error_hint, unix_ts_ms};
 
 pub const SAMPLES_DIR_ENV: &str = "ROUTECODEX_V4_SAMPLES_DIR";
 pub const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
 pub const DEFAULT_MAX_SAMPLES_PER_PROTOCOL: usize = 200;
+const MAX_CONCURRENT_CAPTURES: usize = 8;
+const MIN_SK_TOKEN_LEN: usize = 8;
+
+static CAPTURE_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
+
+fn capture_semaphore() -> Arc<Semaphore> {
+    CAPTURE_SEMAPHORE
+        .get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_CAPTURES)))
+        .clone()
+}
 
 const REDACTED: &str = "[redacted]";
 
@@ -45,10 +57,110 @@ pub struct FailedSample<'a> {
     pub error_body: &'a str,
 }
 
-/// Scrub a string if it contains `sk-` or `bearer ` (case-insensitive).
-pub fn redact_str(raw: &str) -> String {
+/// Owned payload for non-blocking background capture via `spawn_blocking`.
+#[derive(Debug, Clone)]
+pub struct OwnedFailedSample {
+    pub req_seq: u64,
+    pub port: u16,
+    pub entry_protocol: String,
+    pub target_provider: String,
+    pub target_model: String,
+    pub status: u16,
+    pub error_hint: String,
+    pub request: Value,
+    pub error_body: String,
+}
+
+impl OwnedFailedSample {
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_parts(
+        req_seq: u64,
+        port: u16,
+        entry_protocol: &str,
+        target_provider: &str,
+        target_model: &str,
+        status: u16,
+        error_hint: &str,
+        request: &Value,
+        error_body: &str,
+    ) -> Self {
+        Self {
+            req_seq,
+            port,
+            entry_protocol: entry_protocol.to_owned(),
+            target_provider: target_provider.to_owned(),
+            target_model: target_model.to_owned(),
+            status,
+            error_hint: error_hint.to_owned(),
+            request: request.clone(),
+            error_body: error_body.to_owned(),
+        }
+    }
+
+    pub fn as_borrowed(&self) -> FailedSample<'_> {
+        FailedSample {
+            req_seq: self.req_seq,
+            port: self.port,
+            entry_protocol: &self.entry_protocol,
+            target_provider: &self.target_provider,
+            target_model: &self.target_model,
+            status: self.status,
+            error_hint: &self.error_hint,
+            request: &self.request,
+            error_body: &self.error_body,
+        }
+    }
+}
+
+fn is_token_boundary(byte: Option<u8>) -> bool {
+    !matches!(byte, Some(b) if b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn has_sk_secret_token(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
     let lower = raw.to_ascii_lowercase();
-    if lower.contains("sk-") || lower.contains("bearer ") {
+    let lbytes = lower.as_bytes();
+    let mut i = 0usize;
+    while let Some(rel) = lower[i..].find("sk-") {
+        let idx = i + rel;
+        let prev = if idx > 0 { Some(bytes[idx - 1]) } else { None };
+        if is_token_boundary(prev) {
+            let mut count = 0usize;
+            for &b in &lbytes[idx + 3..] {
+                if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' {
+                    count += 1;
+                } else {
+                    break;
+                }
+            }
+            if count >= MIN_SK_TOKEN_LEN {
+                return true;
+            }
+        }
+        i = idx + 3;
+    }
+    false
+}
+
+fn has_bearer_token(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    let lower = raw.to_ascii_lowercase();
+    let mut i = 0usize;
+    while let Some(rel) = lower[i..].find("bearer ") {
+        let idx = i + rel;
+        let prev = if idx > 0 { Some(bytes[idx - 1]) } else { None };
+        if is_token_boundary(prev) {
+            return true;
+        }
+        i = idx + 7;
+    }
+    false
+}
+
+/// Scrub a string if it contains a secret `sk-<token>` (>=8 token chars) or `bearer ` prefix
+/// at a non-alphanumeric token boundary (avoids false positives like `task-1024` or `disk-full`).
+pub fn redact_str(raw: &str) -> String {
+    if has_sk_secret_token(raw) || has_bearer_token(raw) {
         REDACTED.to_owned()
     } else {
         raw.to_owned()
@@ -262,6 +374,17 @@ pub fn capture_failed_sample(sample: &FailedSample<'_>) {
     }
 }
 
+/// Schedule bounded non-blocking sample capture on Tokio's blocking thread pool.
+pub fn capture_failed_sample_async(sample: OwnedFailedSample) {
+    let Ok(permit) = capture_semaphore().try_acquire_owned() else {
+        return;
+    };
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        capture_failed_sample(&sample.as_borrowed());
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,13 +444,18 @@ mod tests {
 
     #[test]
     fn redact_error_body_scrubs_secrets_and_truncates_utf8_boundary() {
-        let json_secret = r#"{"error":{"api_key":"leak-me","message":"bad sk-abc123"}}"#;
+        let json_secret = r#"{"error":{"api_key":"leak-me","message":"bad sk-abc12345678"}}"#;
         let out = redact_error_body(json_secret);
         let parsed: Value = serde_json::from_str(&out).expect("valid json");
         assert_eq!(parsed["error"]["api_key"], "[redacted]");
         assert_eq!(parsed["error"]["message"], "[redacted]");
 
         assert_eq!(redact_error_body("Authorization: Bearer abc"), "[redacted]");
+        assert_eq!(redact_str("task-1024 failed: disk-full ask-me"), "task-1024 failed: disk-full ask-me");
+        assert_eq!(redact_str("bad key sk-12345678 here"), "[redacted]");
+        assert_eq!(redact_str("prefixsk-1234567890"), "prefixsk-1234567890");
+        assert_eq!(redact_str("sk-short"), "sk-short");
+        assert_eq!(redact_str("unbearer test"), "unbearer test");
 
         let mut big = String::new();
         for _ in 0..5000 {
@@ -370,9 +498,9 @@ mod tests {
             target_provider: "bad/prov",
             target_model: "gpt-test",
             status: 500,
-            error_hint: "boom sk-secret",
+            error_hint: "boom sk-secret-123456",
             request: &req,
-            error_body: r#"{"error":{"message":"failed sk-hidden"}}"#,
+            error_body: r#"{"error":{"message":"failed sk-hidden-123456"}}"#,
         });
 
         match prev {

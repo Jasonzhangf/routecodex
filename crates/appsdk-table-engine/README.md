@@ -3,7 +3,7 @@
 ## Install and pin v1
 
 Use the same reviewed RouteCodex commit for every consumer, including CI.
-From that checkout run `cargo install --locked --path v3/crates/routecodex-v3-fsm`.
+From that checkout run `cargo install --locked --path crates/appsdk-table-engine`.
 Check `appsdk-table-engine --version`. Other projects can install directly with
 `cargo install --locked --git https://github.com/Jasonzhangf/routecodex.git --rev "$REV" appsdk-table-engine`.
 For Rust use `cargo add --git https://github.com/Jasonzhangf/routecodex.git --rev "$REV" appsdk-table-engine`.
@@ -21,7 +21,7 @@ Send one JSON request to `appsdk-table-engine` and close stdin. Run this example
 from the RouteCodex repository root.
 
 ```sh
-cargo run --quiet --manifest-path v3/Cargo.toml -p appsdk-table-engine <<'JSON'
+cargo run --quiet --manifest-path crates/appsdk-table-engine/Cargo.toml <<'JSON'
 {
   "facts": {"role": "owner", "active": true},
   "rules": [
@@ -59,7 +59,7 @@ Inside the source workspace, use the same crate by path.
 
 ```toml
 [dependencies]
-appsdk-table-engine = { path = "../routecodex-v3-fsm" }
+appsdk-table-engine = { path = "../crates/appsdk-table-engine" }
 ```
 
 ```rust

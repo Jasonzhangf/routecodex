@@ -177,18 +177,32 @@ fn is_sensitive_auth_header(lower_name: &str) -> bool {
     matches!(lower_name, "authorization" | "x-api-key" | "x-goog-api-key")
 }
 
+static SHARED_HTTP_CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> =
+    std::sync::OnceLock::new();
+
+fn shared_http_client() -> Result<&'static reqwest::Client, String> {
+    SHARED_HTTP_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .pool_idle_timeout(Duration::from_secs(90))
+                .tcp_keepalive(Duration::from_secs(30))
+                .build()
+                .map_err(|err| format!("HTTP_CLIENT_BUILD_ERROR: {err}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
 pub(crate) fn prepare_authorized_request(
     req: &ProviderWireRequest,
 ) -> Result<reqwest::RequestBuilder, String> {
+    let client = shared_http_client()?;
     let timeout = Duration::from_millis(req.timeout_ms.max(100));
-    let client = reqwest::Client::builder()
-        .timeout(timeout)
-        .build()
-        .map_err(|err| format!("HTTP_CLIENT_BUILD_ERROR: {err}"))?;
 
     let url = build_target_url(&req.base_url, &req.path);
     let mut request = client
         .post(&url)
+        .timeout(timeout)
         .header("content-type", "application/json")
         .json(&req.body);
     for (name, val) in build_auth_header_entries(&req.api_key, &req.headers, req.auth_scheme) {

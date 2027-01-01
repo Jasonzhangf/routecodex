@@ -223,7 +223,7 @@ ev = pathlib.Path(sys.argv[1])
 reqs = [json.loads(line) for line in pathlib.Path(sys.argv[2]).read_text().splitlines() if line.strip()]
 
 h1 = json.loads((ev / "health.body").read_text())
-assert h1["status"] == "ok" and h1["version"] == "v4-m7" and h1["generation"] == 1 and h1["supervisor_pid"] > 0, h1
+assert h1["status"] == "ok" and h1["version"] == "0.1.0" and h1["generation"] == 1 and h1["supervisor_pid"] > 0, h1
 assert h1.get("server_id") == "main" and h1.get("port", 0) > 0, h1
 sup_pid = h1["supervisor_pid"]
 st1 = json.loads((ev / "status-gen1.stdout").read_text())
@@ -231,7 +231,7 @@ assert st1["alive"] is True and st1["generation"] == 1 and st1["supervisor_pid"]
 rs2 = json.loads((ev / "restart-gen2.stdout").read_text())
 assert rs2["generation"] == 2 and rs2["supervisor_pid"] == sup_pid, rs2
 h2 = json.loads((ev / "health-gen2.body").read_text())
-assert h2["status"] == "ok" and h2["version"] == "v4-m7" and h2["generation"] == 2 and h2["supervisor_pid"] == sup_pid, h2
+assert h2["status"] == "ok" and h2["version"] == "0.1.0" and h2["generation"] == 2 and h2["supervisor_pid"] == sup_pid, h2
 assert (ev / "post-restart-chat.meta").read_text().startswith("200") and "CHAT_JSON_OK" in (ev / "post-restart-chat.body").read_text()
 stopped = json.loads((ev / "stop.stdout").read_text())
 assert stopped.get("status") == "stopped", stopped
