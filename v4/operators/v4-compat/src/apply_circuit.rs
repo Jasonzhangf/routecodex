@@ -1,7 +1,7 @@
 // @chip:circuit-pure
 //! SESE 2-chip typed circuit applying declarative RFC 6901 compat profiles.
 
-use crate::profiles::{CompatOp, CompatRule, COMPAT_PROFILES};
+use crate::profiles::{lookup_profile_row, CompatOp, CompatRule, COMPAT_PROFILES};
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::flag_lut::{FlagRow, Tagged, ANY, IS, NOT};
 use pipeline_runtime::operators::{cmp, identity, logic, lut, mux};
@@ -77,13 +77,6 @@ const COMPAT_OP_DISPATCH: &[(CompatOp, CompatOpHandler)] = &[
     (CompatOp::SetDefaultBool, apply_set_default_bool),
     (CompatOp::SetDefaultStr, apply_set_default_str),
 ];
-
-fn lookup_profile<'a>(
-    profiles: &'a [(&'static str, &'static [CompatRule])],
-    name: &str,
-) -> Result<&'a (&'static str, &'static [CompatRule]), &'static str> {
-    lut::lookup_unique(profiles, |(label, _)| identity::key_eq(*label, name))
-}
 
 fn parse_pointer(pointer: &str) -> Result<Vec<String>, String> {
     let stripped = pointer.strip_prefix('/').ok_or_else(|| {
@@ -184,7 +177,7 @@ fn step_select_profile(
         .map(str::trim)
         .filter(|name| logic::not(name.is_empty()));
     let has_profile_name = cmp::is_some(&requested);
-    let is_known_profile = requested.is_some_and(|name| lookup_profile(policy.profiles, name).is_ok());
+    let is_known_profile = requested.is_some_and(|name| lookup_profile_row(policy.profiles, name).is_ok());
     let requested_owned = requested.map(str::to_owned).unwrap_or_default();
     let decision = l0_decide_flag_pla(
         policy,
@@ -193,8 +186,13 @@ fn step_select_profile(
             payload: input.body,
         },
     )?;
-    let chosen_name = mux::mux2_owned(decision.value, requested_owned, "default".to_owned());
-    let (applied_profile, rules) = lookup_profile(policy.profiles, &chosen_name)
+    let chosen_name = mux::mux2_owned(
+        decision.value,
+        requested_owned,
+        "compat:passthrough".to_owned(),
+    );
+    let (applied_profile, rules) = lookup_profile_row(policy.profiles, &chosen_name)
+        .or_else(|_| lookup_profile_row(policy.profiles, "default"))
         .map_err(str::to_owned)
         .copied()?;
     Ok(ResolvedCompatPlan {

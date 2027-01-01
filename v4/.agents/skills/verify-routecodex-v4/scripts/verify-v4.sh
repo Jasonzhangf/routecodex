@@ -218,14 +218,14 @@ ev = pathlib.Path(sys.argv[1])
 reqs = [json.loads(line) for line in pathlib.Path(sys.argv[2]).read_text().splitlines() if line.strip()]
 
 h1 = json.loads((ev / "health.body").read_text())
-assert h1["status"] == "ok" and h1["version"] == "v4-m4" and h1["generation"] == 1 and h1["supervisor_pid"] > 0, h1
+assert h1["status"] == "ok" and h1["version"] == "v4-m5" and h1["generation"] == 1 and h1["supervisor_pid"] > 0, h1
 sup_pid = h1["supervisor_pid"]
 st1 = json.loads((ev / "status-gen1.stdout").read_text())
 assert st1["alive"] is True and st1["generation"] == 1 and st1["supervisor_pid"] == sup_pid, st1
 rs2 = json.loads((ev / "restart-gen2.stdout").read_text())
 assert rs2["generation"] == 2 and rs2["supervisor_pid"] == sup_pid, rs2
 h2 = json.loads((ev / "health-gen2.body").read_text())
-assert h2["status"] == "ok" and h2["version"] == "v4-m4" and h2["generation"] == 2 and h2["supervisor_pid"] == sup_pid, h2
+assert h2["status"] == "ok" and h2["version"] == "v4-m5" and h2["generation"] == 2 and h2["supervisor_pid"] == sup_pid, h2
 assert (ev / "post-restart-chat.meta").read_text().startswith("200") and "CHAT_JSON_OK" in (ev / "post-restart-chat.body").read_text()
 stopped = json.loads((ev / "stop.stdout").read_text())
 assert stopped.get("status") == "stopped", stopped
@@ -302,6 +302,9 @@ summary = {
         "compat-deepseek-console", "tool-harvest-structured", "responses-ws",
         "failover-empty-200", "failover-500", "failover-429-abort",
         "dialect-provider-dir", "route-classify-image", "session-affinity", "multi-key-rotation",
+        "reasoning-empty-502-and-passthrough", "previous-response-continuation",
+        "non-vision-image-fallback", "compat-profiles-and-namespace-roundtrip",
+        "upstream-sse-folding-matrix", "custom-provider-headers",
     ],
     "supervisor_pid": sup_pid, "mock_request_count": len(reqs), "abort_meta": abort_meta,
 }
@@ -378,8 +381,34 @@ drive_http_suite() {
   post_json "${base}/v1/chat/completions" '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_AFFINITY_500"}]}' "${EVIDENCE_DIR}/dialect-affinity-500.body" "${EVIDENCE_DIR}/dialect-affinity-500.meta" 'x-session-id: sess-42'
   stop_supervised "stop-dialect"
 
+  local m5_dir="${SCRATCH_DIR}/m5"
+  python3 "${SCRIPT_DIR}/verify_m5.py" write "${m5_dir}" "${server_port}" "${mock_port}"
+  start_server "${m5_dir}/m5-main.toml" "${server_port}" "server-m5-main"
+  post_json "${base}/v1/chat/completions" '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_REASONING_ONLY"}]}' "${EVIDENCE_DIR}/m5-reasoning-only.body" "${EVIDENCE_DIR}/m5-reasoning-only.meta"
+  post_json "${base}/v1/chat/completions" '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_REASONING_PLUS_TEXT"}]}' "${EVIDENCE_DIR}/m5-reasoning-text.body" "${EVIDENCE_DIR}/m5-reasoning-text.meta"
+  post_json "${base}/v1/responses" '{"model":"m1","input":"SCENARIO_CONT_TURN1"}' "${EVIDENCE_DIR}/m5-cont-1.body" "${EVIDENCE_DIR}/m5-cont-1.meta"
+  post_json "${base}/v1/responses" '{"model":"m1","previous_response_id":"resp-cont-1","input":"SCENARIO_CONT_TURN2"}' "${EVIDENCE_DIR}/m5-cont-2.body" "${EVIDENCE_DIR}/m5-cont-2.meta"
+  post_json "${base}/v1/chat/completions" '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_M5_HEADER"}]}' "${EVIDENCE_DIR}/m5-header.body" "${EVIDENCE_DIR}/m5-header.meta"
+  stop_supervised "stop-m5-main"
+
+  start_server "${m5_dir}/m5-novision.toml" "${server_port}" "server-m5-novision"
+  post_json "${base}/v1/chat/completions" '{"model":"m1","messages":[{"role":"user","content":[{"type":"text","text":"SCENARIO_NONVISION_IMG"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}}]}]}' "${EVIDENCE_DIR}/m5-nonvision.body" "${EVIDENCE_DIR}/m5-nonvision.meta"
+  stop_supervised "stop-m5-novision"
+
+  start_server "${m5_dir}/m5-compat.toml" "${server_port}" "server-m5-compat"
+  post_json "${base}/v1/chat/completions" '{"model":"m1","parallel_tool_calls":true,"max_completion_tokens":77,"messages":[{"role":"user","content":"SCENARIO_COMPAT_TOOL"}]}' "${EVIDENCE_DIR}/m5-compat-tool.body" "${EVIDENCE_DIR}/m5-compat-tool.meta"
+  stop_supervised "stop-m5-compat"
+
+  for sse_pair in "resp:RESP" "ant:ANT" "gem:GEM"; do
+    local sse_tag="${sse_pair%%:*}" sse_upper="${sse_pair##*:}"
+    start_server "${m5_dir}/m5-sse-${sse_tag}.toml" "${server_port}" "server-m5-sse-${sse_tag}"
+    post_json "${base}/v1/chat/completions" "{\"model\":\"m1\",\"messages\":[{\"role\":\"user\",\"content\":\"SCENARIO_SSE_FOLD_${sse_upper}\"}]}" "${EVIDENCE_DIR}/m5-sse-${sse_tag}.body" "${EVIDENCE_DIR}/m5-sse-${sse_tag}.meta"
+    stop_supervised "stop-m5-sse-${sse_tag}"
+  done
+
   cleanup_procs
   python3 "${SCRIPT_DIR}/verify_m4.py" verify "${EVIDENCE_DIR}" "${mock_log}"
+  python3 "${SCRIPT_DIR}/verify_m5.py" verify "${EVIDENCE_DIR}" "${mock_log}"
   verify_evidence "${mock_log}"
 }
 

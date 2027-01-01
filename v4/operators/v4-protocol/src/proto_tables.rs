@@ -119,6 +119,7 @@ pub(crate) fn extract_text_from_parts(value: Option<&Value>) -> String {
         .map(|parts| {
             let texts: Vec<&str> = parts
                 .iter()
+                .filter(|part| logic::not(crate::content_parts::is_thought_or_reasoning_part(part)))
                 .filter_map(|part| part.get("text").and_then(Value::as_str))
                 .collect();
             texts.join("")

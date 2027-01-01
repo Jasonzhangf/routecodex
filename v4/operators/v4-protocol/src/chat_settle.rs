@@ -131,15 +131,28 @@ pub(crate) fn is_non_empty_str(raw: &str) -> bool {
     logic::not(raw.trim().is_empty())
 }
 
-fn first_choice_message(body: &Value) -> Option<&Value> {
+fn copy_non_null_field(target: &mut Map<String, Value>, source: Option<&Value>, key: &str) {
+    let val = source
+        .and_then(|m| m.get(key))
+        .filter(|v| logic::not(v.is_null()))
+        .cloned();
+    insert_if_present(target, key, val);
+}
+
+fn first_choice(body: &Value) -> Option<&Value> {
     body.get("choices")
         .and_then(Value::as_array)
         .and_then(|choices| choices.first())
-        .and_then(|choice| choice.get("message"))
+}
+
+fn is_refusal_finish_reason(finish_reason: Option<&str>) -> bool {
+    let raw = finish_reason.unwrap_or("");
+    logic::or(cmp::eq(raw, "content_filter"), cmp::eq(raw, "refusal"))
 }
 
 fn extract_deliverability_flags(body: &Value, want_stream: bool) -> [bool; 3] {
-    let message = first_choice_message(body);
+    let choice = first_choice(body);
+    let message = choice.and_then(|c| c.get("message"));
     let content_str_ok = message
         .and_then(|m| m.get("content"))
         .and_then(Value::as_str)
@@ -150,11 +163,15 @@ fn extract_deliverability_flags(body: &Value, want_stream: bool) -> [bool; 3] {
         .and_then(Value::as_array)
         .map(|parts| {
             parts.iter().fold(false, |acc, part| {
-                let text_ok = part
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .map(is_non_empty_str)
-                    .unwrap_or(false);
+                let visible = logic::not(crate::content_parts::is_thought_or_reasoning_part(part));
+                let text_ok = logic::and(
+                    visible,
+                    part.get("text")
+                        .or_else(|| part.get("refusal"))
+                        .and_then(Value::as_str)
+                        .map(is_non_empty_str)
+                        .unwrap_or(false),
+                );
                 logic::or(acc, text_ok)
             })
         })
@@ -164,6 +181,11 @@ fn extract_deliverability_flags(body: &Value, want_stream: bool) -> [bool; 3] {
         .and_then(Value::as_str)
         .map(is_non_empty_str)
         .unwrap_or(false);
+    let content_filter_ok = is_refusal_finish_reason(
+        choice
+            .and_then(|c| c.get("finish_reason"))
+            .and_then(Value::as_str),
+    );
     let has_tool_calls = message
         .and_then(|m| m.get("tool_calls"))
         .and_then(Value::as_array)
@@ -173,8 +195,9 @@ fn extract_deliverability_flags(body: &Value, want_stream: bool) -> [bool; 3] {
                 .fold(false, |acc, item| logic::or(acc, item.is_object()))
         })
         .unwrap_or(false);
-    let has_non_empty_text = logic::or3(content_str_ok, content_arr_ok, refusal_ok);
-    [has_non_empty_text, has_tool_calls, want_stream]
+    let has_deliverable_content =
+        logic::or4(content_str_ok, content_arr_ok, refusal_ok, content_filter_ok);
+    [has_deliverable_content, has_tool_calls, want_stream]
 }
 
 fn step_decide_deliverability(
@@ -235,8 +258,6 @@ fn project_sse_frames(input: &RawResponseInput) -> Vec<SseFrame> {
         .and_then(|m| m.get("role"))
         .and_then(Value::as_str)
         .unwrap_or("assistant");
-    let content = message.and_then(|m| m.get("content")).cloned();
-    let refusal = message.and_then(|m| m.get("refusal")).cloned();
     let tool_calls = message
         .and_then(|m| m.get("tool_calls"))
         .and_then(Value::as_array)
@@ -251,16 +272,11 @@ fn project_sse_frames(input: &RawResponseInput) -> Vec<SseFrame> {
 
     let mut delta = Map::new();
     delta.insert("role".to_owned(), json!(role));
-    let keep_content = content
-        .as_ref()
-        .map(|v| logic::not(v.is_null()))
-        .unwrap_or(false);
-    insert_if_present(&mut delta, "content", mux::gate_opt(keep_content, ()).and(content));
-    let keep_refusal = refusal
-        .as_ref()
-        .map(|v| logic::not(v.is_null()))
-        .unwrap_or(false);
-    insert_if_present(&mut delta, "refusal", mux::gate_opt(keep_refusal, ()).and(refusal));
+    copy_non_null_field(&mut delta, message, "content");
+    copy_non_null_field(&mut delta, message, "reasoning_content");
+    copy_non_null_field(&mut delta, message, "reasoning");
+    copy_non_null_field(&mut delta, message, "thinking");
+    copy_non_null_field(&mut delta, message, "refusal");
     insert_if_present(&mut delta, "tool_calls", tool_calls);
 
     let content_chunk = json!({

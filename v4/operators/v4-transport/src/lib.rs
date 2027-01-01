@@ -6,11 +6,13 @@
 
 pub mod credentials;
 pub mod http_client;
+pub mod sse_fold;
 
 pub use credentials::resolve_static_credential;
 pub use http_client::{
-    execute_attempt, fold_sse_to_completion_json, ProviderAttemptOutcome, ProviderWireRequest,
+    execute_attempt, filter_custom_headers, ProviderAttemptOutcome, ProviderWireRequest,
 };
+pub use sse_fold::fold_sse_to_completion_json;
 pub use v4_ontology::sealed::DispatchAuth;
 pub use v4_ontology::states::{
     ProviderAttemptAction, ProviderAttemptEvent, ProviderAttemptState,
@@ -102,8 +104,8 @@ mod tests {
     #[test]
     fn fold_sse_merges_text_and_tool_call_deltas() {
         let sse = concat!(
-            "data: {\"id\":\"cmpl-s1\",\"created\":10,\"model\":\"m1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"finish_reason\":null}]}\n\n",
-            "data: {\"id\":\"cmpl-s1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"lo\",\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"fn_a\",\"arguments\":\"{\\\"x\\\":\"}}]},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"cmpl-s1\",\"created\":10,\"model\":\"m1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hel\",\"reasoning_content\":\"Plan \"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"cmpl-s1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"lo\",\"reasoning_content\":\"done\",\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"fn_a\",\"arguments\":\"{\\\"x\\\":\"}}]},\"finish_reason\":null}]}\n\n",
             "data: {\"id\":\"cmpl-s1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"1}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
             "data: [DONE]\n\n"
         );
@@ -111,10 +113,94 @@ mod tests {
         assert_eq!(folded["object"], "chat.completion");
         assert_eq!(folded["model"], "m1");
         assert_eq!(folded["choices"][0]["message"]["content"], "Hello");
+        assert_eq!(folded["choices"][0]["message"]["reasoning_content"], "Plan done");
         assert_eq!(folded["choices"][0]["finish_reason"], "tool_calls");
         assert_eq!(
             folded["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"],
             "{\"x\":1}"
+        );
+    }
+
+    #[test]
+    fn fold_sse_supports_responses_anthropic_and_gemini() {
+        let resp_sse = concat!(
+            "event: response.reasoning_summary_text.delta\n",
+            "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Think\"}\n\n",
+            "event: response.output_text.delta\n",
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"RespOK\"}\n\n",
+            "event: response.output_item.added\n",
+            "data: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_1\",\"call_id\":\"call_r1\",\"type\":\"function_call\",\"name\":\"lookup\"}}\n\n",
+            "event: response.function_call_arguments.delta\n",
+            "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"delta\":\"{\\\"q\\\":\\\"a\\\"}\"}\n\n",
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp-99\",\"model\":\"m-resp\"}}\n\n"
+        );
+        let r = fold_sse_to_completion_json(resp_sse).expect("responses sse folds");
+        assert_eq!(r["id"], "resp-99");
+        assert_eq!(r["model"], "m-resp");
+        assert_eq!(r["choices"][0]["message"]["content"], "RespOK");
+        assert_eq!(r["choices"][0]["message"]["reasoning_content"], "Think");
+        assert_eq!(r["choices"][0]["message"]["tool_calls"][0]["id"], "call_r1");
+        assert_eq!(r["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"], "{\"q\":\"a\"}");
+
+        let ant_sse = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg-7\",\"model\":\"claude-m\"}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Step1\"}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"AntOK\"}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"ping\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"h\\\":1}\"}}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":9}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+        let a = fold_sse_to_completion_json(ant_sse).expect("anthropic sse folds");
+        assert_eq!(a["id"], "msg-7");
+        assert_eq!(a["choices"][0]["message"]["reasoning_content"], "Step1");
+        assert_eq!(a["choices"][0]["message"]["content"], "AntOK");
+        assert_eq!(a["choices"][0]["message"]["tool_calls"][0]["function"]["name"], "ping");
+        assert_eq!(a["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"], "{\"h\":1}");
+        assert_eq!(a["choices"][0]["finish_reason"], "tool_calls");
+
+        let gem_sse = concat!(
+            "data: {\"modelVersion\":\"gem-2\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Why\",\"thought\":true}]}}]}\n\n",
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"GemOK\"},{\"functionCall\":{\"name\":\"go\",\"args\":{\"k\":2}}}]},\"finishReason\":\"STOP\"}]}\n\n"
+        );
+        let g = fold_sse_to_completion_json(gem_sse).expect("gemini sse folds");
+        assert_eq!(g["model"], "gem-2");
+        assert_eq!(g["choices"][0]["message"]["reasoning_content"], "Why");
+        assert_eq!(g["choices"][0]["message"]["content"], "GemOK");
+        assert_eq!(g["choices"][0]["message"]["tool_calls"][0]["function"]["name"], "go");
+    }
+
+    #[test]
+    fn filter_custom_headers_skips_empty_and_reserved_names() {
+        let raw = vec![
+            ("X-Custom".to_owned(), "  val1 ".to_owned()),
+            ("".to_owned(), "skip".to_owned()),
+            ("X-Empty".to_owned(), "   ".to_owned()),
+            ("Content-Type".to_owned(), "text/plain".to_owned()),
+            ("Authorization".to_owned(), "Bearer override".to_owned()),
+            ("Host".to_owned(), "evil.invalid".to_owned()),
+        ];
+        let with_key = filter_custom_headers(&raw, true);
+        assert_eq!(with_key, vec![("X-Custom".to_owned(), "val1".to_owned())]);
+        let without_key = filter_custom_headers(&raw, false);
+        assert_eq!(
+            without_key,
+            vec![
+                ("X-Custom".to_owned(), "val1".to_owned()),
+                ("Authorization".to_owned(), "Bearer override".to_owned()),
+            ]
         );
     }
 }
