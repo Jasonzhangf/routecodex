@@ -127,10 +127,11 @@ fn norm_resp_anthropic(body: Value) -> Value {
         .map(|arr| {
             arr.iter().fold((Vec::new(), Vec::new()), |(mut texts, mut calls), b| {
                 let kind = b.get("type").and_then(Value::as_str).unwrap_or("");
-                let _ = mux::gate_opt(cmp::eq(kind, "text"), ())
+                mux::gate_opt(cmp::eq(kind, "text"), ())
                     .and_then(|_| b.get("text").and_then(Value::as_str))
-                    .map(|t| texts.push(t));
-                let _ = mux::gate_opt(cmp::eq(kind, "tool_use"), ()).map(|_| {
+                    .into_iter()
+                    .for_each(|t| texts.push(t));
+                mux::gate_opt(cmp::eq(kind, "tool_use"), ()).into_iter().for_each(|_| {
                     let args = b.get("input").cloned().unwrap_or_else(|| json!({})).to_string();
                     calls.push(make_tool_call(json_str_or_empty(b, "id"), json_str_or_empty(b, "name"), args));
                 });
@@ -149,8 +150,8 @@ fn norm_resp_gemini(body: Value) -> Value {
     let (text_parts, tool_calls) = parts
         .map(|arr| {
             arr.iter().enumerate().fold((Vec::new(), Vec::new()), |(mut texts, mut calls), (idx, p)| {
-                let _ = p.get("text").and_then(Value::as_str).map(|t| texts.push(t));
-                let _ = p.get("functionCall").map(|fc| {
+                p.get("text").and_then(Value::as_str).into_iter().for_each(|t| texts.push(t));
+                p.get("functionCall").into_iter().for_each(|fc| {
                     let args = fc.get("args").cloned().unwrap_or_else(|| json!({})).to_string();
                     calls.push(make_tool_call(format!("call_gemini_{idx}"), json_str_or_empty(fc, "name"), args));
                 });

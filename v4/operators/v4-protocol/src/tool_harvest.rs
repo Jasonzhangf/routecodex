@@ -252,7 +252,7 @@ fn apply_harvested_to_body(mut body: Value, parsed: HarvestParseResult) -> Value
         .get_mut("choices")
         .and_then(Value::as_array_mut)
         .and_then(|c| c.first_mut());
-    let _ = maybe_msg.map(|choice| {
+    let () = maybe_msg.map_or((), |choice| {
         let existing_len = choice
             .get("message")
             .and_then(|m| m.get("tool_calls"))
@@ -279,13 +279,13 @@ fn apply_harvested_to_body(mut body: Value, parsed: HarvestParseResult) -> Value
             Value::String(parsed.cleaned_text),
             Value::Null,
         );
-        let _ = choice.get_mut("message").and_then(Value::as_object_mut).map(|msg| {
+        let () = choice.get_mut("message").and_then(Value::as_object_mut).map_or((), |msg| {
             msg.insert("content".to_owned(), new_content);
             msg.insert("tool_calls".to_owned(), Value::Array(tool_calls));
         });
-        let _ = choice
-            .as_object_mut()
-            .map(|c| c.insert("finish_reason".to_owned(), json!("tool_calls")));
+        let () = choice.as_object_mut().map_or((), |c| {
+            c.insert("finish_reason".to_owned(), json!("tool_calls"));
+        });
     });
     body
 }

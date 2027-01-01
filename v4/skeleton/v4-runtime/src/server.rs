@@ -1,6 +1,6 @@
 //! Thin Axum HTTP/SSE/WS listener and route dispatch shell.
 //!
-//! Registered in `tools/v4-ast-gate/shell-allowlist.json`.
+//! Registered in `.appsdk/shell-manifest.json`.
 
 use std::io::ErrorKind;
 use std::net::SocketAddr;
@@ -265,6 +265,45 @@ async fn relay_connection(client: TcpStream, inner_addr: SocketAddr, state: Arc<
     }
 }
 
+async fn accept_until_shutdown(
+    outer_listener: TcpListener,
+    inner_addr: SocketAddr,
+    state: Arc<AppState>,
+    generation: u64,
+) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = signal(SignalKind::terminate())
+            .map_err(|err| format!("SERVER_SIGTERM_HOOK_FAILED: {err}"))?;
+        loop {
+            tokio::select! {
+                _ = sigterm.recv() => {
+                    tracing::info!(generation, "rccv4 child received SIGTERM");
+                    return Ok(());
+                }
+                accepted = outer_listener.accept() => {
+                    let Ok((client, _)) = accepted else { return Ok(()); };
+                    tokio::spawn(relay_connection(client, inner_addr, state.clone()));
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        while let Ok((client, _)) = outer_listener.accept().await {
+            tokio::spawn(relay_connection(client, inner_addr, state.clone()));
+        }
+        Ok(())
+    }
+}
+
+fn log_serve_error(res: std::io::Result<()>) {
+    if let Err(err) = res {
+        tracing::error!(error = %err, "inner axum server exited with error");
+    }
+}
+
 /// Run the V4 HTTP/WS server in foreground using the primary enabled server configuration.
 pub async fn run_server(
     manifest: ConfigManifest,
@@ -284,62 +323,15 @@ pub async fn run_server(
     let inner_addr = inner_listener
         .local_addr()
         .map_err(|err| format!("SERVER_INNER_ADDR_FAILED: {err}"))?;
-
-    let effective_generation = if generation == 0 { 1 } else { generation };
-    let effective_supervisor_pid = if supervisor_pid == 0 {
-        std::process::id()
-    } else {
-        supervisor_pid
-    };
-    let state = Arc::new(AppState::new(
-        manifest,
-        effective_generation,
-        effective_supervisor_pid,
-    ));
+    let eff_gen = if generation == 0 { 1 } else { generation };
+    let eff_pid = if supervisor_pid == 0 { std::process::id() } else { supervisor_pid };
+    let state = Arc::new(AppState::new(manifest, eff_gen, eff_pid));
     let router = build_router(state.clone());
     let axum_task = tokio::spawn(async move {
-        let _ = axum::serve(
-            inner_listener,
-            router.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await;
+        log_serve_error(axum::serve(inner_listener, router.into_make_service_with_connect_info::<SocketAddr>()).await);
     });
-
-    tracing::info!(
-        %bind_addr,
-        generation = effective_generation,
-        supervisor_pid = effective_supervisor_pid,
-        "rccv4 server listening"
-    );
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{signal, SignalKind};
-        let mut sigterm = signal(SignalKind::terminate())
-            .map_err(|err| format!("SERVER_SIGTERM_HOOK_FAILED: {err}"))?;
-        loop {
-            tokio::select! {
-                _ = sigterm.recv() => {
-                    tracing::info!(generation = effective_generation, "rccv4 child received SIGTERM");
-                    break;
-                }
-                accepted = outer_listener.accept() => {
-                    let Ok((client, _)) = accepted else {
-                        break;
-                    };
-                    let conn_state = state.clone();
-                    tokio::spawn(relay_connection(client, inner_addr, conn_state));
-                }
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    loop {
-        let Ok((client, _)) = outer_listener.accept().await else {
-            break;
-        };
-        let conn_state = state.clone();
-        tokio::spawn(relay_connection(client, inner_addr, conn_state));
-    }
+    tracing::info!(%bind_addr, generation = eff_gen, supervisor_pid = eff_pid, "rccv4 server listening");
+    let res = accept_until_shutdown(outer_listener, inner_addr, state, eff_gen).await;
     axum_task.abort();
-    Ok(())
+    res
 }

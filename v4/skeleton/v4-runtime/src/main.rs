@@ -1,4 +1,4 @@
-//! Thin CLI shell for `rccv4`. Registered in `tools/v4-ast-gate/shell-allowlist.json`.
+//! Thin CLI shell for `rccv4`. Registered in `.appsdk/shell-manifest.json`.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -120,58 +120,36 @@ fn read_supervisor_pid_env() -> u32 {
         .unwrap_or_else(std::process::id)
 }
 
-fn run_server_start(config: PathBuf, state_dir: Option<PathBuf>) -> ExitCode {
-    let resolved_state_dir = match resolve_state_dir(state_dir) {
-        Ok(dir) => dir,
-        Err(err) => {
-            eprintln!("{err}");
-            return ExitCode::from(1);
-        }
-    };
-    let manifest = match v4_config::load_config_manifest(&config) {
-        Ok(manifest) => manifest,
-        Err(err) => {
-            eprintln!("{err}");
-            return ExitCode::from(1);
-        }
-    };
-    let primary = match manifest.primary_server() {
-        Some(server) => server,
-        None => {
-            eprintln!("CFG_NO_ENABLED_SERVER: no enabled server in manifest");
-            return ExitCode::from(1);
-        }
-    };
-    let bind = primary.bind().to_owned();
-    let port = primary.port();
-    let config_path = config.canonicalize().unwrap_or(config);
-    let exe_path = match std::env::current_exe() {
-        Ok(path) => path,
-        Err(err) => {
-            eprintln!("failed to resolve current executable: {err}");
-            return ExitCode::from(1);
-        }
-    };
-    let runtime = match build_runtime() {
-        Ok(rt) => rt,
-        Err(err) => {
-            eprintln!("{err}");
-            return ExitCode::from(1);
-        }
-    };
-    match runtime.block_on(v4_lifecycle::run_supervisor_loop(
-        config_path,
-        resolved_state_dir,
-        bind,
-        port,
-        exe_path,
-    )) {
+fn report_exit(result: Result<(), String>) -> ExitCode {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("{err}");
             ExitCode::from(1)
         }
     }
+}
+
+fn run_server_start(config: PathBuf, state_dir: Option<PathBuf>) -> ExitCode {
+    let run = (|| -> Result<(), String> {
+        let resolved_state_dir = resolve_state_dir(state_dir)?;
+        let manifest = v4_config::load_config_manifest(&config).map_err(|err| err.to_string())?;
+        let primary = manifest
+            .primary_server()
+            .ok_or_else(|| "CFG_NO_ENABLED_SERVER: no enabled server in manifest".to_owned())?;
+        let (bind, port) = (primary.bind().to_owned(), primary.port());
+        let config_path = config.canonicalize().unwrap_or(config);
+        let exe_path = std::env::current_exe()
+            .map_err(|err| format!("failed to resolve current executable: {err}"))?;
+        build_runtime()?.block_on(v4_lifecycle::run_supervisor_loop(
+            config_path,
+            resolved_state_dir,
+            bind,
+            port,
+            exe_path,
+        ))
+    })();
+    report_exit(run)
 }
 
 fn run_server_serve(config: PathBuf, generation: u64) -> ExitCode {

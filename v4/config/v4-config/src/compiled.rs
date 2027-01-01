@@ -426,10 +426,16 @@ pub(crate) fn compile_server(
         .filter_map(|key| pool_selections.get(*key).copied())
         .next()
         .unwrap_or(SelectionStrategy::Priority);
-    let _ = mux::gate_opt(should_synthesize, synth_tiers)
-        .map(|tiers| pools.insert("default".to_string(), tiers));
-    let _ = mux::gate_opt(should_synthesize, synth_selection)
-        .map(|sel| pool_selections.insert("default".to_string(), sel));
+    mux::gate_opt(should_synthesize, synth_tiers)
+        .into_iter()
+        .for_each(|tiers| {
+            pools.insert("default".to_string(), tiers);
+        });
+    mux::gate_opt(should_synthesize, synth_selection)
+        .into_iter()
+        .for_each(|sel| {
+            pool_selections.insert("default".to_string(), sel);
+        });
     Ok(CompiledServer {
         id,
         enabled: raw.enabled,

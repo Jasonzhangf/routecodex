@@ -1,6 +1,6 @@
 //! Serde deserialization ACL for V2/V3 RouteCodex TOML configs and `provider/*/config.v2.toml`.
 //!
-//! Registered in `tools/v4-ast-gate/shell-allowlist.json`. All parsed structures
+//! Registered in `.appsdk/shell-manifest.json`. All parsed structures
 //! stay `pub(crate)` inside `v4-config` so untrusted TOML never leaks past the
 //! `v4_config_publish_circuit` publication gate.
 
@@ -194,34 +194,18 @@ pub(crate) fn normalize_auth_entries(auth: &RawProviderAuth) -> Vec<RawAuthEntry
 
 /// Resolve `(provider, model)` from explicit fields or `use = "provider.model"` (first `.`).
 pub(crate) fn resolve_member_ref(member: &RawRouteMember) -> (String, String) {
-    let explicit_provider = member
-        .provider
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let explicit_model = member
-        .model
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let explicit_provider = member.provider.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let explicit_model = member.model.as_deref().map(str::trim).filter(|s| !s.is_empty());
     if let (Some(p), Some(m)) = (explicit_provider, explicit_model) {
         return (p.to_string(), m.to_string());
     }
-    if let Some(use_ref) = member
-        .use_ref
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(use_ref) = member.use_ref.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         if let Some((p, m)) = use_ref.split_once('/').or_else(|| use_ref.split_once('.')) {
             return (p.trim().to_string(), m.trim().to_string());
         }
         return (use_ref.to_string(), String::new());
     }
-    (
-        explicit_provider.unwrap_or_default().to_string(),
-        explicit_model.unwrap_or_default().to_string(),
-    )
+    (explicit_provider.unwrap_or_default().to_string(), explicit_model.unwrap_or_default().to_string())
 }
 
 fn effective_provider_field<'a>(
@@ -250,12 +234,8 @@ pub(crate) fn effective_base_url(raw: &RawProviderConfig) -> Option<&str> {
     effective_provider_field(raw, &raw.base_url, |iface| &iface.base_url)
 }
 
-const VISION_KEYS: &[&str] = &[
-    "supportsVision",
-    "supportsImages",
-    "multimodal",
-    "supportsMultimodal",
-];
+const VISION_KEYS: &[&str] = &["supportsVision", "supportsImages", "multimodal", "supportsMultimodal"];
+const MODEL_VISION_KEYS: &[&str] = &["supportsVision", "supportsImages", "multimodal"];
 
 pub(crate) struct ExtractedProviderMeta {
     pub(crate) models: Vec<String>,
@@ -269,82 +249,76 @@ fn is_vision_flag_key(key: &str) -> bool {
     VISION_KEYS.iter().any(|candidate| candidate.eq_ignore_ascii_case(key))
 }
 
+fn collect_capabilities(raw: Option<&Value>, caps: &mut BTreeSet<String>) -> bool {
+    match raw {
+        Some(Value::Object(map)) => map.iter().filter(|(_, v)| v.as_bool() == Some(true)).fold(
+            false,
+            |vision, (k, _)| {
+                caps.insert(k.clone());
+                vision || is_vision_flag_key(k)
+            },
+        ),
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
+            .fold(false, |vision, s| {
+                caps.insert(s.to_string());
+                vision || is_vision_flag_key(s)
+            }),
+        _ => false,
+    }
+}
+
+fn record_model_vision(
+    id: &str,
+    spec: &Value,
+    caps: &mut BTreeSet<String>,
+    vision_models: &mut BTreeSet<String>,
+    non_vision_models: &mut BTreeSet<String>,
+) {
+    let Some(obj) = spec.as_object() else { return };
+    let mut saw_true = false;
+    let mut saw_false = false;
+    for key in MODEL_VISION_KEYS {
+        match obj.get(*key).and_then(Value::as_bool) {
+            Some(true) => {
+                saw_true = true;
+                caps.insert((*key).to_string());
+            }
+            Some(false) => saw_false = true,
+            None => {}
+        }
+    }
+    if saw_true {
+        vision_models.insert(id.to_string());
+    } else if saw_false {
+        non_vision_models.insert(id.to_string());
+    }
+}
+
 /// Extract models, merged capabilities, and per-model vision support from raw provider config.
 pub(crate) fn extract_provider_meta(raw: &RawProviderConfig) -> ExtractedProviderMeta {
     let mut caps = BTreeSet::new();
-    let mut provider_vision_capable = false;
-    match &raw.capabilities {
-        Some(Value::Object(map)) => {
-            for (k, v) in map {
-                if v.as_bool() == Some(true) {
-                    if is_vision_flag_key(k) {
-                        provider_vision_capable = true;
-                    }
-                    caps.insert(k.clone());
-                }
-            }
-        }
-        Some(Value::Array(items)) => {
-            for item in items {
-                if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                    if is_vision_flag_key(s) {
-                        provider_vision_capable = true;
-                    }
-                    caps.insert(s.to_string());
-                }
-            }
-        }
-        _ => {}
-    }
-
+    let provider_vision_capable = collect_capabilities(raw.capabilities.as_ref(), &mut caps);
     let mut models = Vec::new();
     let mut vision_models = BTreeSet::new();
     let mut non_vision_models = BTreeSet::new();
     match &raw.models {
-        Some(RawModelsSpec::List(list)) => {
-            for m in list {
-                models.push(m.trim().to_string());
-            }
-        }
+        Some(RawModelsSpec::List(list)) => models.extend(list.iter().map(|m| m.trim().to_string())),
         Some(RawModelsSpec::Map(map)) => {
             for (model_id, spec) in map {
                 let id = model_id.trim().to_string();
-                models.push(id.clone());
-                if let Some(obj) = spec.as_object() {
-                    let mut saw_true = false;
-                    let mut saw_false = false;
-                    for key in ["supportsVision", "supportsImages", "multimodal"] {
-                        if let Some(val) = obj.get(key).and_then(Value::as_bool) {
-                            if val {
-                                saw_true = true;
-                                caps.insert(key.to_string());
-                            } else {
-                                saw_false = true;
-                            }
-                        }
-                    }
-                    if saw_true {
-                        vision_models.insert(id);
-                    } else if saw_false {
-                        non_vision_models.insert(id);
-                    }
-                }
+                record_model_vision(&id, spec, &mut caps, &mut vision_models, &mut non_vision_models);
+                models.push(id);
             }
         }
         None => {}
     }
-
     if models.is_empty() {
-        if let Some(default_model) = raw
-            .default_model
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            models.push(default_model.to_string());
+        if let Some(m) = raw.default_model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            models.push(m.to_string());
         }
     }
-
     ExtractedProviderMeta {
         models,
         capabilities: caps.into_iter().collect(),

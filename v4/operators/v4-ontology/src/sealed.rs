@@ -1,58 +1,9 @@
 // @chip:circuit-pure
 //! Sealed ontology state containers, validated domain identifiers, and linear
-//! dispatch authorization capability tokens.
+//! dispatch authorization capability tokens backed by `pipeline_runtime::sealed`.
 
-use pipeline_runtime::operators::{cmp, fsm, logic, mux, parse_gate};
-
-/// Static metadata binding a state enum to its canonical initial state.
-pub trait ObjectStateSpec: Copy + PartialEq + Eq + 'static {
-    const INITIAL: Self;
-}
-
-/// Linear, opaque state container for one managed RouteCodex V4 object.
-/// Intentionally omits `Clone`, `Copy`, `Deserialize`, and `Default` so callers
-/// can only advance state through table-driven FSM reductions.
-#[derive(Debug)]
-pub struct SealedState<S: ObjectStateSpec> {
-    state: S,
-}
-
-impl<S: ObjectStateSpec> SealedState<S> {
-    pub const fn init() -> Self {
-        Self { state: S::INITIAL }
-    }
-
-    pub fn state(&self) -> S {
-        self.state
-    }
-
-    pub fn advance<E: Copy + PartialEq, A: Copy>(
-        self,
-        rows: &[fsm::TransitionRow<S, E, A>],
-        event: E,
-    ) -> Result<(Self, A), &'static str> {
-        fsm::transition_reduce(rows, self.state, event)
-            .map(|out| (Self { state: out.to }, out.action))
-    }
-}
-
-const FORBIDDEN_ID_TOKENS: &[&str] = &["..", "/", "\\", "\0"];
-
-fn validate_identifier(raw: &str, err: &'static str) -> Result<String, &'static str> {
-    let invalid = logic::or4(
-        raw.is_empty(),
-        raw.contains(char::is_whitespace),
-        parse_gate::contains_any(raw, FORBIDDEN_ID_TOKENS),
-        cmp::eq(raw, "."),
-    );
-    mux::require(logic::not(invalid), err)?;
-    Ok(raw.to_owned())
-}
-
-/// Tag specifying the error code for a validated sealed identifier.
-pub trait IdTag {
-    const ERR_CODE: &'static str;
-}
+use pipeline_runtime::operators::cmp;
+pub use pipeline_runtime::sealed::{CapabilityToken, IdTag, ObjectStateSpec, SealedId, SealedState};
 
 /// Marker tag for [`ProviderId`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -82,51 +33,32 @@ impl IdTag for AttemptTag {
     const ERR_CODE: &'static str = "INVALID_ATTEMPT_ID";
 }
 
-/// Generic validated identifier (private fields, no `Deserialize` or `Default`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct SealedId<Tag> {
-    inner: String,
-    _tag: std::marker::PhantomData<Tag>,
-}
-
-impl<Tag: IdTag> SealedId<Tag> {
-    pub fn parse(raw: &str) -> Result<Self, &'static str> {
-        validate_identifier(raw, Tag::ERR_CODE).map(|inner| Self {
-            inner,
-            _tag: std::marker::PhantomData,
-        })
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.inner
-    }
-}
-
 pub type ProviderId = SealedId<ProviderTag>;
 pub type ServerId = SealedId<ServerTag>;
 pub type RequestId = SealedId<RequestTag>;
 pub type AttemptId = SealedId<AttemptTag>;
 
+/// Marker tag for [`DispatchAuth`].
+#[derive(Debug, PartialEq, Eq)]
+pub struct DispatchAuthTag;
+
 /// Linear capability token authorizing exactly one provider dispatch attempt.
 /// Intentionally omits `Clone`, `Copy`, `Deserialize`, and `Default`.
 #[must_use]
 #[derive(Debug, PartialEq, Eq)]
-pub struct DispatchAuth {
-    provider_id: ProviderId,
-    attempt_id: AttemptId,
-}
+pub struct DispatchAuth(CapabilityToken<DispatchAuthTag, (ProviderId, AttemptId)>);
 
 impl DispatchAuth {
     pub fn provider_id(&self) -> &ProviderId {
-        &self.provider_id
+        &self.0.payload().0
     }
 
     pub fn attempt_id(&self) -> &AttemptId {
-        &self.attempt_id
+        &self.0.payload().1
     }
 
     pub fn consume(self) -> (ProviderId, AttemptId) {
-        (self.provider_id, self.attempt_id)
+        self.0.consume()
     }
 }
 
@@ -136,12 +68,10 @@ pub fn issue_dispatch_auth(
     provider_id: ProviderId,
     attempt_id: AttemptId,
 ) -> Result<DispatchAuth, &'static str> {
-    mux::require(
+    CapabilityToken::mint_when(
         cmp::eq(slot.state(), crate::states::ActiveKeySlotState::Leased),
+        (provider_id, attempt_id),
         "DISPATCH_AUTH_SLOT_NOT_LEASED",
-    )?;
-    Ok(DispatchAuth {
-        provider_id,
-        attempt_id,
-    })
+    )
+    .map(DispatchAuth)
 }

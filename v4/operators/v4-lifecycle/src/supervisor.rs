@@ -1,6 +1,6 @@
 //! Thin single-writer supervisor process and atomic state-file shell.
 //!
-//! Intended to be listed in `tools/v4-ast-gate/shell-allowlist.json`. All
+//! Listed in `.appsdk/shell-manifest.json`. All
 //! lifecycle state transitions and restart generation gating delegate to
 //! `v4_lifecycle_step_circuit()`.
 
@@ -70,9 +70,15 @@ pub fn write_state_atomic(state_dir: &Path, rec: &SupervisorStateRecord) -> Resu
         fs::rename(&tmp, &target).map_err(|e| format!("rename `{}` -> `{}`: {e}", tmp.display(), target.display()))
     })();
     if write_res.is_err() {
-        let _ = fs::remove_file(&tmp);
+        warn_err(fs::remove_file(&tmp), "remove temp supervisor state failed");
     }
     write_res
+}
+
+fn warn_err<T, E: std::fmt::Display>(res: Result<T, E>, ctx: &str) {
+    if let Err(err) = res {
+        eprintln!("{ctx}: {err}");
+    }
 }
 
 /// Check whether a PID currently exists using signal 0.
@@ -195,15 +201,13 @@ fn spawn_child(
 }
 
 async fn stop_child(child: &mut Child) -> Result<(), String> {
-    if let Some(pid) = child.id() {
-        let _ = send_signal(pid, libc::SIGTERM);
-    }
+    if let Some(pid) = child.id() { warn_err(send_signal(pid, libc::SIGTERM), "SIGTERM child failed"); }
     match tokio::time::timeout(Duration::from_millis(CHILD_STOP_TIMEOUT_MS), child.wait()).await {
         Ok(Ok(_)) => Ok(()),
         Ok(Err(err)) => Err(format!("failed waiting for child exit: {err}")),
         Err(_) => {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
+            warn_err(child.start_kill(), "force kill child failed");
+            warn_err(child.wait().await, "wait after force kill failed");
             Ok(())
         }
     }
@@ -229,6 +233,60 @@ fn build_record(
     }
 }
 
+struct SupervisorCtx {
+    config_path: PathBuf,
+    state_dir: PathBuf,
+    bind: String,
+    port: u16,
+    exe_path: PathBuf,
+    supervisor_pid: u32,
+}
+
+impl SupervisorCtx {
+    async fn spawn_ready(&self, generation: u64, sup_state: ServerSupervisorState) -> Result<Child, String> {
+        let mut child = spawn_child(&self.exe_path, &self.config_path, generation, self.supervisor_pid)?;
+        if let Err(err) = wait_for_generation_health(&self.bind, self.port, generation, DEFAULT_HEALTH_TIMEOUT_MS).await {
+            warn_err(stop_child(&mut child).await, "stop unhealthy child failed");
+            warn_err(drive_step(sup_state, ServerSupervisorEvent::FatalError, generation, false), "supervisor FatalError step failed");
+            warn_err(fs::remove_file(state_file_path(&self.state_dir)), "remove supervisor state file failed");
+            return Err(err);
+        }
+        Ok(child)
+    }
+
+    fn persist(&self, child_pid: u32, generation: u64, state: ServerSupervisorState) -> Result<(), String> {
+        write_state_atomic(
+            &self.state_dir,
+            &build_record(self.supervisor_pid, child_pid, generation, &self.bind, self.port, &self.config_path, state),
+        )
+    }
+
+    async fn restart_generation(
+        &self,
+        child: &mut Child,
+        child_pid: u32,
+        generation: u64,
+        sup_state: ServerSupervisorState,
+    ) -> Result<(Child, u64, ServerSupervisorState), String> {
+        let healthy = child_pid != 0 && is_pid_alive(child_pid);
+        let restarting = drive_step(sup_state, ServerSupervisorEvent::RequestRestart, generation, healthy)?;
+        let next_gen = restarting.next_generation;
+        self.persist(child_pid, generation, restarting.next_state)?;
+        let draining = drive_step(restarting.next_state, ServerSupervisorEvent::BeginDrain, generation, true)?.next_state;
+        stop_child(child).await?;
+        let next_child = self.spawn_ready(next_gen, draining).await?;
+        let serving = drive_step(draining, ServerSupervisorEvent::DrainComplete, next_gen, true)?.next_state;
+        self.persist(next_child.id().unwrap_or(0), next_gen, serving)?;
+        Ok((next_child, next_gen, serving))
+    }
+
+    async fn shutdown(&self, child: &mut Child, sup_state: ServerSupervisorState, generation: u64) {
+        warn_err(drive_step(sup_state, ServerSupervisorEvent::Stop, generation, true), "supervisor Stop step failed");
+        warn_err(stop_child(child).await, "stop child on shutdown failed");
+        warn_err(fs::remove_file(state_file_path(&self.state_dir)), "remove supervisor state on shutdown failed");
+    }
+}
+
 /// Long-running single-writer supervisor loop handling `SIGUSR1` hot restarts
 /// and `SIGTERM`/`SIGINT` graceful shutdown.
 pub async fn run_supervisor_loop(
@@ -238,64 +296,28 @@ pub async fn run_supervisor_loop(
     port: u16,
     exe_path: PathBuf,
 ) -> Result<(), String> {
-    let mut sigusr1 = signal(SignalKind::user_defined1())
-        .map_err(|err| format!("failed to install SIGUSR1 handler: {err}"))?;
-    let mut sigterm = signal(SignalKind::terminate())
-        .map_err(|err| format!("failed to install SIGTERM handler: {err}"))?;
-    let mut sigint = signal(SignalKind::interrupt())
-        .map_err(|err| format!("failed to install SIGINT handler: {err}"))?;
-    let supervisor_pid = std::process::id();
+    let mut sigusr1 = signal(SignalKind::user_defined1()).map_err(|e| format!("failed to install SIGUSR1 handler: {e}"))?;
+    let mut sigterm = signal(SignalKind::terminate()).map_err(|e| format!("failed to install SIGTERM handler: {e}"))?;
+    let mut sigint = signal(SignalKind::interrupt()).map_err(|e| format!("failed to install SIGINT handler: {e}"))?;
+    let ctx = SupervisorCtx { config_path, state_dir, bind, port, exe_path, supervisor_pid: std::process::id() };
     let mut generation: u64 = 1;
-    let mut sup_state = drive_step(ServerSupervisorState::Stopped, ServerSupervisorEvent::Start, generation, false)?.next_state;
-    let mut child = spawn_child(&exe_path, &config_path, generation, supervisor_pid)?;
-    if let Err(err) = wait_for_generation_health(&bind, port, generation, DEFAULT_HEALTH_TIMEOUT_MS).await {
-        let _ = stop_child(&mut child).await;
-        let _ = drive_step(sup_state, ServerSupervisorEvent::FatalError, generation, false);
-        let _ = fs::remove_file(state_file_path(&state_dir));
-        return Err(err);
-    }
-    sup_state = drive_step(sup_state, ServerSupervisorEvent::Ready, generation, true)?.next_state;
+    let starting = drive_step(ServerSupervisorState::Stopped, ServerSupervisorEvent::Start, generation, false)?.next_state;
+    let mut child = ctx.spawn_ready(generation, starting).await?;
+    let mut sup_state = drive_step(starting, ServerSupervisorEvent::Ready, generation, true)?.next_state;
     let mut child_pid = child.id().unwrap_or(0);
-    write_state_atomic(&state_dir, &build_record(supervisor_pid, child_pid, generation, &bind, port, &config_path, sup_state))?;
+    ctx.persist(child_pid, generation, sup_state)?;
 
     loop {
         tokio::select! {
             _ = sigusr1.recv() => {
-                let healthy = child_pid != 0 && is_pid_alive(child_pid);
-                let restarting = drive_step(sup_state, ServerSupervisorEvent::RequestRestart, generation, healthy)?;
-                sup_state = restarting.next_state;
-                let next_gen = restarting.next_generation;
-                write_state_atomic(&state_dir, &build_record(supervisor_pid, child_pid, generation, &bind, port, &config_path, sup_state))?;
-                sup_state = drive_step(sup_state, ServerSupervisorEvent::BeginDrain, generation, true)?.next_state;
-                stop_child(&mut child).await?;
-                let mut next_child = spawn_child(&exe_path, &config_path, next_gen, supervisor_pid)?;
-                if let Err(err) = wait_for_generation_health(&bind, port, next_gen, DEFAULT_HEALTH_TIMEOUT_MS).await {
-                    let _ = stop_child(&mut next_child).await;
-                    let _ = drive_step(sup_state, ServerSupervisorEvent::FatalError, next_gen, false);
-                    let _ = fs::remove_file(state_file_path(&state_dir));
-                    return Err(err);
-                }
-                sup_state = drive_step(sup_state, ServerSupervisorEvent::DrainComplete, next_gen, true)?.next_state;
-                generation = next_gen;
-                child = next_child;
-                child_pid = child.id().unwrap_or(0);
-                write_state_atomic(&state_dir, &build_record(supervisor_pid, child_pid, generation, &bind, port, &config_path, sup_state))?;
+                let (next_child, next_gen, next_state) = ctx.restart_generation(&mut child, child_pid, generation, sup_state).await?;
+                child = next_child; generation = next_gen; sup_state = next_state; child_pid = child.id().unwrap_or(0);
             }
-            _ = sigterm.recv() => {
-                let _ = drive_step(sup_state, ServerSupervisorEvent::Stop, generation, true);
-                let _ = stop_child(&mut child).await;
-                let _ = fs::remove_file(state_file_path(&state_dir));
-                return Ok(());
-            }
-            _ = sigint.recv() => {
-                let _ = drive_step(sup_state, ServerSupervisorEvent::Stop, generation, true);
-                let _ = stop_child(&mut child).await;
-                let _ = fs::remove_file(state_file_path(&state_dir));
-                return Ok(());
-            }
+            _ = sigterm.recv() => { ctx.shutdown(&mut child, sup_state, generation).await; return Ok(()); }
+            _ = sigint.recv() => { ctx.shutdown(&mut child, sup_state, generation).await; return Ok(()); }
             exit = child.wait() => {
                 let _ = drive_step(sup_state, ServerSupervisorEvent::FatalError, generation, false);
-                let _ = fs::remove_file(state_file_path(&state_dir));
+                let _ = fs::remove_file(state_file_path(&ctx.state_dir));
                 return Err(format!("supervisor child exited unexpectedly: {exit:?}"));
             }
         }

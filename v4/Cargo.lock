@@ -55,7 +55,7 @@ dependencies = [
 [[package]]
 name = "appsdk-chip-compiler"
 version = "0.1.0"
-source = "git+https://github.com/Jasonzhangf/appsdk.git?rev=b2ef3b323718b2ed142a004e2fdfe24ab4473bc3#b2ef3b323718b2ed142a004e2fdfe24ab4473bc3"
+source = "git+https://github.com/Jasonzhangf/appsdk.git?rev=c3063eaeecfde9c9cf684356de8f10a589c54709#c3063eaeecfde9c9cf684356de8f10a589c54709"
 dependencies = [
  "pipeline_runtime",
  "quote",
@@ -793,7 +793,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 [[package]]
 name = "pipeline_runtime"
 version = "0.4.0"
-source = "git+https://github.com/Jasonzhangf/appsdk.git?rev=b2ef3b323718b2ed142a004e2fdfe24ab4473bc3#b2ef3b323718b2ed142a004e2fdfe24ab4473bc3"
+source = "git+https://github.com/Jasonzhangf/appsdk.git?rev=c3063eaeecfde9c9cf684356de8f10a589c54709#c3063eaeecfde9c9cf684356de8f10a589c54709"
 dependencies = [
  "appsdk-table-engine",
  "serde",
@@ -1061,15 +1061,6 @@ name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
-
-[[package]]
-name = "same-file"
-version = "1.0.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
-dependencies = [
- "winapi-util",
-]
 
 [[package]]
 name = "serde"
@@ -1583,18 +1574,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "v4-ast-gate"
-version = "0.1.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "serde",
- "serde_json",
- "syn 2.0.119",
- "walkdir",
-]
-
-[[package]]
 name = "v4-compat"
 version = "0.1.0"
 dependencies = [
@@ -1709,16 +1688,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
-name = "walkdir"
-version = "2.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b42e295b7452c4604982280d8586001fcad9b8b201cac67bca9771e7a7475403"
-dependencies = [
- "same-file",
- "winapi-util",
-]
-
-[[package]]
 name = "want"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1828,15 +1797,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
 dependencies = [
  "rustls-pki-types",
-]
-
-[[package]]
-name = "winapi-util"
-version = "0.1.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
-dependencies = [
- "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -4,5 +4,40 @@
   "operators": "operators",
   "config": "config",
   "blackbox_test_command": "bash .agents/skills/verify-routecodex-v4/scripts/verify-v4.sh all",
-  "verification_skill": ".agents/skills/verify-routecodex-v4"
+  "verification_skill": ".agents/skills/verify-routecodex-v4",
+  "zero_debt": true,
+  "bloat_budget": {
+    "max_prod_loc": 15000,
+    "max_shell_ratio": 0.25,
+    "max_test_to_prod_ratio": 0.8,
+    "max_workspace_crates": 9,
+    "max_direct_dependencies": 20,
+    "file_limits": {
+      "circuit_pure": 450,
+      "table": 550,
+      "shell": 400,
+      "test_or_script": 600
+    },
+    "shell_fn_limits": {
+      "max_lines": 50,
+      "max_branches": 6
+    },
+    "table_row_limits": {
+      "warn": 80,
+      "block": 120
+    },
+    "non_goals": {
+      "forbidden_crates_or_paths": [
+        "oauth",
+        "admin-webui",
+        "debug-db",
+        "agent-memory",
+        "hooks-sidecar"
+      ],
+      "forbidden_deps": [
+        "oauth2"
+      ]
+    },
+    "shell_manifest": ".appsdk/shell-manifest.json"
+  }
 }

@@ -9,7 +9,6 @@ members = [
   "operators/v4-transport",
   "operators/v4-lifecycle",
   "skeleton/v4-runtime",
-  "tools/v4-ast-gate",
 ]
 resolver = "2"
 
@@ -25,8 +24,8 @@ publish = false
 dead_code = "warn"
 
 [workspace.dependencies]
-appsdk-chip-compiler = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "b2ef3b323718b2ed142a004e2fdfe24ab4473bc3" }
-pipeline_runtime = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "b2ef3b323718b2ed142a004e2fdfe24ab4473bc3" }
+appsdk-chip-compiler = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "c3063eaeecfde9c9cf684356de8f10a589c54709" }
+pipeline_runtime = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "c3063eaeecfde9c9cf684356de8f10a589c54709" }
 axum = { version = "0.7", features = ["ws"] }
 clap = { version = "4.5", features = ["derive"] }
 futures-util = "0.3"
@@ -38,10 +37,6 @@ tokio = { version = "1", features = ["fs", "macros", "net", "process", "rt-multi
 tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }
 libc = "0.2"
-syn = { version = "2", features = ["full", "visit"] }
-walkdir = "2"
-proc-macro2 = { version = "1", features = ["span-locations"] }
-quote = "1"
 
 [profile.dev]
 debug = 0

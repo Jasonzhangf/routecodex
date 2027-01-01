@@ -1,6 +1,6 @@
 //! Thin filesystem shell for checking a RouteCodex V4 configuration file.
 //!
-//! Registered in `tools/v4-ast-gate/shell-allowlist.json`. Reads raw TOML bytes
+//! Registered in `.appsdk/shell-manifest.json`. Reads raw TOML bytes
 //! (and optional sibling `provider/*/config.v2.toml` files) and hands them to
 //! the pure `v4_config_publish_circuit`.
 
