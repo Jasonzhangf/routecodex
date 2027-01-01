@@ -3,10 +3,11 @@
 //! interface-override resolution helpers for `v4-runtime`.
 
 use pipeline_runtime::ontology::CompositeChip;
-use pipeline_runtime::operators::{cmp, logic, mux};
-use serde_json::Value;
+use pipeline_runtime::operators::{cmp, logic, lut, mux};
+use serde_json::{json, Value};
 use v4_config::{
-    CompiledInterface, CompiledProvider, CompiledRouteMember, ConfigManifest, EntryProtocol,
+    CompiledInterface, CompiledProvider, CompiledRouteMember, CompiledServer, ConfigManifest,
+    EntryProtocol, UpstreamStreamMode,
 };
 use v4_ontology::sealed::ProviderId;
 use v4_protocol::WireProtocol;
@@ -14,12 +15,30 @@ use v4_router::{
     v4_router_classify_route_circuit, CandidateSpec, HealthStore, ProviderHealthEvent,
     ProviderHealthState, RouteClassifyInput, RouteClassifyOutput, DEFAULT_ROUTE_CLASSIFY_POLICY,
 };
+use v4_transport::UpstreamAuthScheme;
+
+pub const DEFAULT_RESIDENCE_TIMEOUT_MS: u64 = 180_000;
 
 /// Candidate paired with an optional route-level provider interface override name.
 pub struct ExpandedCandidate {
     pub spec: CandidateSpec,
     pub interface: Option<String>,
 }
+
+const STREAM_MODE_RULES: &[(UpstreamStreamMode, bool, bool)] = &[
+    (UpstreamStreamMode::Always, true, true),
+    (UpstreamStreamMode::Never, false, false),
+];
+
+const PROTOCOL_AUTH_SCHEMES: &[(WireProtocol, UpstreamAuthScheme)] = &[
+    (WireProtocol::OpenAiChat, UpstreamAuthScheme::Bearer),
+    (WireProtocol::OpenAiResponses, UpstreamAuthScheme::Bearer),
+    (
+        WireProtocol::AnthropicMessages,
+        UpstreamAuthScheme::AnthropicApiKey,
+    ),
+    (WireProtocol::GeminiChat, UpstreamAuthScheme::GeminiApiKey),
+];
 
 fn non_empty_str(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)
@@ -41,25 +60,65 @@ pub fn extract_session_key(header_session: Option<&str>, req_body: &Value) -> Op
         })
 }
 
+fn push_unique_pool(mut acc: Vec<String>, pool: String) -> Vec<String> {
+    let keep = logic::not(acc.contains(&pool));
+    acc.extend(mux::gate_opt(keep, pool));
+    acc
+}
+
+fn apply_turn_route_split(
+    server: &CompiledServer,
+    available_pools: &[String],
+    classified: RouteClassifyOutput,
+) -> RouteClassifyOutput {
+    let has_main = any_match(available_pools, |p| cmp::eq(p.as_str(), "main"));
+    let has_sub = any_match(available_pools, |p| cmp::eq(p.as_str(), "sub"));
+    let preferred = mux::gate_opt(has_main, "main").or_else(|| mux::gate_opt(has_sub, "sub"));
+    let should_split = logic::and(
+        server.turn_route_split(),
+        logic::and(
+            cmp::eq(classified.primary_pool.as_str(), "default"),
+            preferred.is_some(),
+        ),
+    );
+    let next_primary = preferred
+        .map(str::to_owned)
+        .unwrap_or_else(|| classified.primary_pool.clone());
+    let next_fallbacks = mux::gate_opt(has_main, "main".to_owned())
+        .into_iter()
+        .chain(mux::gate_opt(has_sub, "sub".to_owned()))
+        .chain(std::iter::once(classified.primary_pool.clone()))
+        .chain(classified.fallback_pools.iter().cloned())
+        .filter(|pool| cmp::ne(pool.as_str(), next_primary.as_str()))
+        .fold(Vec::new(), push_unique_pool);
+    mux::mux2_owned(
+        should_split,
+        RouteClassifyOutput {
+            primary_pool: next_primary,
+            fallback_pools: next_fallbacks,
+            ..classified.clone()
+        },
+        classified,
+    )
+}
+
 /// Classify an inbound request into `(primary_pool, fallback_pools, requires_vision)`.
 pub fn classify_route(
-    manifest: &ConfigManifest,
+    server: &CompiledServer,
     entry_protocol: WireProtocol,
     req_body: &Value,
 ) -> Result<RouteClassifyOutput, String> {
-    let available_pools = manifest
-        .primary_server()
-        .map(|s| s.pool_names().into_iter().map(str::to_owned).collect())
-        .unwrap_or_default();
+    let available_pools: Vec<String> = server.pool_names().into_iter().map(str::to_owned).collect();
     v4_router_classify_route_circuit()
         .run(
             &DEFAULT_ROUTE_CLASSIFY_POLICY,
             RouteClassifyInput {
                 entry_protocol: entry_protocol.as_str(),
                 body: req_body.clone(),
-                available_pools,
+                available_pools: available_pools.clone(),
             },
         )
+        .map(|out| apply_turn_route_split(server, &available_pools, out))
         .map_err(|err| format!("ROUTE_CLASSIFY_FAILED: {err}"))
 }
 
@@ -67,17 +126,14 @@ pub fn classify_route(
 pub fn ordered_pool_names(classified: &RouteClassifyOutput) -> Vec<String> {
     std::iter::once(classified.primary_pool.clone())
         .chain(classified.fallback_pools.iter().cloned())
-        .fold(Vec::new(), |mut acc, pool| {
-            let keep = logic::not(acc.contains(&pool));
-            acc.extend(mux::gate_opt(keep, pool));
-            acc
-        })
+        .fold(Vec::new(), push_unique_pool)
 }
 
-fn expand_member(
+fn expand_member_filtered(
     manifest: &ConfigManifest,
     health: &HealthStore,
     member: &CompiledRouteMember,
+    want_images: bool,
 ) -> Vec<ExpandedCandidate> {
     let pid = member.provider_id();
     let model = member.model();
@@ -90,7 +146,8 @@ fn expand_member(
                 .as_deref()
                 .and_then(|name| provider.interface(name))
                 .map_or(provider.protocol(), CompiledInterface::protocol);
-            let is_non_chat = cmp::eq(eff_proto, EntryProtocol::OpenAiImages);
+            let is_image = cmp::eq(eff_proto, EntryProtocol::OpenAiImages);
+            let keep = cmp::eq(is_image, want_images);
             let vision = provider.model_supports_vision(model);
             let entries = provider.auth_entries();
             let single = || {
@@ -117,38 +174,137 @@ fn expand_member(
                     })
                     .collect(),
             );
-            mux::mux2_owned(is_non_chat, Vec::new(), expanded)
+            mux::mux2_owned(keep, expanded, Vec::new())
         },
         || {
-            vec![ExpandedCandidate {
-                spec: CandidateSpec::new(pid.clone(), model.to_owned(), String::new(), hstate),
-                interface: iface.clone(),
-            }]
+            mux::mux2_owned(
+                want_images,
+                Vec::new(),
+                vec![ExpandedCandidate {
+                    spec: CandidateSpec::new(pid.clone(), model.to_owned(), String::new(), hstate),
+                    interface: iface.clone(),
+                }],
+            )
         },
     )
+}
+
+fn expand_tier_list(
+    manifest: &ConfigManifest,
+    health: &HealthStore,
+    tiers: &[Vec<CompiledRouteMember>],
+    want_images: bool,
+) -> Vec<Vec<ExpandedCandidate>> {
+    tiers
+        .iter()
+        .map(|tier| {
+            tier.iter()
+                .flat_map(|m| expand_member_filtered(manifest, health, m, want_images))
+                .collect::<Vec<_>>()
+        })
+        .filter(|expanded| logic::not(expanded.is_empty()))
+        .collect()
 }
 
 /// Expand all configured route pools and tiers into candidate lists preserving tier priority.
 pub fn expand_all_tiers(
     manifest: &ConfigManifest,
+    server: &CompiledServer,
     health: &HealthStore,
     pools: &[String],
 ) -> Vec<Vec<ExpandedCandidate>> {
-    manifest
-        .primary_server()
-        .map(|server| {
-            pools
-                .iter()
-                .flat_map(|pool| server.pool_tiers(pool).unwrap_or(&[]))
-                .map(|tier| {
-                    tier.iter()
-                        .flat_map(|m| expand_member(manifest, health, m))
-                        .collect::<Vec<_>>()
-                })
-                .filter(|expanded| logic::not(expanded.is_empty()))
-                .collect()
+    pools
+        .iter()
+        .flat_map(|pool| {
+            expand_tier_list(
+                manifest,
+                health,
+                server.pool_tiers(pool).unwrap_or(&[]),
+                false,
+            )
         })
-        .unwrap_or_default()
+        .collect()
+}
+
+/// Expand the configured `image` pool members whose effective protocol is `OpenAiImages`.
+pub fn expand_image_candidates(
+    manifest: &ConfigManifest,
+    server: &CompiledServer,
+    health: &HealthStore,
+) -> Vec<Vec<ExpandedCandidate>> {
+    expand_tier_list(
+        manifest,
+        health,
+        server.pool_tiers("image").unwrap_or(&[]),
+        true,
+    )
+}
+
+/// Decide whether the upstream request should ask for `stream: true`.
+///
+/// Gemini uses `:streamGenerateContent` without `?alt=sse`, so it stays non-streaming here.
+pub fn should_stream_upstream(
+    mode: UpstreamStreamMode,
+    want_stream: bool,
+    target_proto: WireProtocol,
+) -> bool {
+    let mode_flag = lut::lookup_unique(STREAM_MODE_RULES, |(candidate, _, _)| {
+        cmp::eq(*candidate, mode)
+    })
+    .map(|(_, val, _)| *val)
+    .unwrap_or(want_stream);
+    logic::and(cmp::ne(target_proto, WireProtocol::GeminiChat), mode_flag)
+}
+
+/// Map a target [`WireProtocol`] to its upstream auth header scheme.
+pub fn auth_scheme_for_protocol(target_proto: WireProtocol) -> UpstreamAuthScheme {
+    lut::lookup_unique(PROTOCOL_AUTH_SCHEMES, |(proto, _)| {
+        cmp::eq(*proto, target_proto)
+    })
+    .map(|(_, scheme)| *scheme)
+    .unwrap_or(UpstreamAuthScheme::Bearer)
+}
+
+/// Decide whether Direct incremental SSE passthrough applies to this attempt.
+pub fn is_direct_streaming_eligible(
+    entry_protocol: WireProtocol,
+    target_protocol: WireProtocol,
+    want_stream: bool,
+    upstream_stream: bool,
+    compat_profile: Option<&str>,
+) -> bool {
+    logic::and(
+        cmp::eq(entry_protocol, target_protocol),
+        logic::and(
+            want_stream,
+            logic::and(upstream_stream, compat_profile.is_none()),
+        ),
+    )
+}
+
+/// Resolve the server's default residence timeout in milliseconds (`180_000` when unset/0).
+pub fn effective_residence_timeout_ms(server: &CompiledServer) -> u64 {
+    let raw = server.residence_timeout_ms();
+    mux::mux2(cmp::gt(raw, 0), raw, DEFAULT_RESIDENCE_TIMEOUT_MS)
+}
+
+/// Build OpenAI-compatible `GET /v1/models` payload from `server.expose_models()`.
+pub fn build_models_list_json(server: &CompiledServer) -> Value {
+    let data: Vec<Value> = server
+        .expose_models()
+        .iter()
+        .map(|model_id| {
+            json!({
+                "id": model_id,
+                "object": "model",
+                "owned_by": "routecodex-v4",
+            })
+        })
+        .collect();
+    json!({
+        "object": "list",
+        "data": data,
+    })
 }
 
 /// Check whether a provider health state permits dispatching new attempts.
@@ -296,4 +452,134 @@ pub fn success_health_event(current: ProviderHealthState) -> ProviderHealthEvent
         ProviderHealthEvent::ProbeSuccess,
         ProviderHealthEvent::RecordSuccess,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use v4_config::{v4_config_publish_circuit, ConfigRawSource, V4ConfigPublishColdPolicy};
+
+    fn compile_manifest(toml: &str) -> ConfigManifest {
+        v4_config_publish_circuit()
+            .run(
+                &V4ConfigPublishColdPolicy::canonical(),
+                ConfigRawSource::new(toml.to_owned()),
+            )
+            .expect("circuit ok")
+            .expect("valid manifest")
+    }
+
+    #[test]
+    fn stream_mode_and_auth_scheme_tables() {
+        assert!(should_stream_upstream(UpstreamStreamMode::Always, false, WireProtocol::OpenAiChat));
+        assert!(!should_stream_upstream(UpstreamStreamMode::Never, true, WireProtocol::OpenAiResponses));
+        assert!(should_stream_upstream(UpstreamStreamMode::Client, true, WireProtocol::AnthropicMessages));
+        assert!(!should_stream_upstream(UpstreamStreamMode::Client, false, WireProtocol::OpenAiChat));
+        assert!(!should_stream_upstream(UpstreamStreamMode::Always, true, WireProtocol::GeminiChat));
+
+        assert_eq!(auth_scheme_for_protocol(WireProtocol::OpenAiChat), UpstreamAuthScheme::Bearer);
+        assert_eq!(auth_scheme_for_protocol(WireProtocol::OpenAiResponses), UpstreamAuthScheme::Bearer);
+        assert_eq!(auth_scheme_for_protocol(WireProtocol::AnthropicMessages), UpstreamAuthScheme::AnthropicApiKey);
+        assert_eq!(auth_scheme_for_protocol(WireProtocol::GeminiChat), UpstreamAuthScheme::GeminiApiKey);
+
+        assert!(is_direct_streaming_eligible(
+            WireProtocol::OpenAiResponses,
+            WireProtocol::OpenAiResponses,
+            true,
+            true,
+            None,
+        ));
+        assert!(!is_direct_streaming_eligible(
+            WireProtocol::OpenAiChat,
+            WireProtocol::OpenAiResponses,
+            true,
+            true,
+            None,
+        ));
+        assert!(!is_direct_streaming_eligible(
+            WireProtocol::OpenAiChat,
+            WireProtocol::OpenAiChat,
+            true,
+            true,
+            Some("chat:opencode-zen-tcm"),
+        ));
+    }
+
+    #[test]
+    fn turn_route_split_models_and_image_expansion() {
+        let toml = r#"
+version = 2
+[providers.p_def]
+protocol = "openai-chat"
+base_url = "https://example.invalid/def/v1"
+models = ["m1"]
+[providers.p_def.auth]
+type = "api_key"
+api_key = "k-def"
+[providers.p_main]
+protocol = "openai-chat"
+base_url = "https://example.invalid/main/v1"
+models = ["m1"]
+[providers.p_main.auth]
+type = "api_key"
+api_key = "k-main"
+[providers.p_img]
+protocol = "openai-images"
+base_url = "https://example.invalid/img/v1"
+models = ["gpt-image-1"]
+[providers.p_img.auth]
+type = "api_key"
+api_key = "k-img"
+
+[servers.split_on]
+enabled = true
+bind = "127.0.0.1"
+port = 15001
+endpoints = ["openai-chat", "openai-images"]
+expose_models = ["alpha", "beta"]
+turn_route_split = true
+[servers.split_on.routes.default]
+tiers = [[{ provider = "p_def", model = "m1" }]]
+[servers.split_on.routes.main]
+tiers = [[{ provider = "p_main", model = "m1" }]]
+[servers.split_on.routes.image]
+tiers = [[{ provider = "p_img", model = "gpt-image-1" }]]
+
+[servers.split_off]
+enabled = true
+bind = "127.0.0.1"
+port = 15002
+endpoints = ["openai-chat"]
+turn_route_split = false
+[servers.split_off.routes.default]
+tiers = [[{ provider = "p_def", model = "m1" }]]
+[servers.split_off.routes.main]
+tiers = [[{ provider = "p_main", model = "m1" }]]
+"#;
+        let manifest = compile_manifest(toml);
+        let on_id = v4_ontology::sealed::ServerId::parse("split_on").expect("valid id");
+        let off_id = v4_ontology::sealed::ServerId::parse("split_off").expect("valid id");
+        let on = manifest.server(&on_id).expect("split_on server");
+        let off = manifest.server(&off_id).expect("split_off server");
+        let body = json!({ "messages": [{ "role": "user", "content": "hi" }] });
+        let out_on = classify_route(on, WireProtocol::OpenAiChat, &body).expect("classify on");
+        assert_eq!(out_on.primary_pool, "main");
+        assert!(out_on.fallback_pools.contains(&"default".to_owned()));
+
+        let out_off = classify_route(off, WireProtocol::OpenAiChat, &body).expect("classify off");
+        assert_eq!(out_off.primary_pool, "default");
+
+        let models = build_models_list_json(on);
+        assert_eq!(models["object"], "list");
+        assert_eq!(models["data"][0]["id"], "alpha");
+        assert_eq!(models["data"][1]["id"], "beta");
+        assert_eq!(models["data"][0]["owned_by"], "routecodex-v4");
+
+        let health = HealthStore::new();
+        let img_tiers = expand_image_candidates(&manifest, on, &health);
+        assert_eq!(img_tiers.len(), 1);
+        assert_eq!(img_tiers[0][0].spec.provider_id.as_str(), "p_img");
+        let chat_tiers = expand_all_tiers(&manifest, on, &health, &["image".to_owned()]);
+        assert!(chat_tiers.is_empty());
+    }
 }

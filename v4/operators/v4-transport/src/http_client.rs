@@ -12,25 +12,40 @@ use v4_ontology::states::{
     ProviderAttemptEvent, ProviderAttemptState, PROVIDER_ATTEMPT_TRANSITIONS,
 };
 
+/// Authentication header scheme applied to an outbound upstream request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UpstreamAuthScheme {
+    #[default]
+    Bearer,
+    AnthropicApiKey,
+    GeminiApiKey,
+}
+
 /// Wire request issued to one upstream provider attempt.
 #[derive(Debug, Clone)]
 pub struct ProviderWireRequest {
     pub base_url: String,
     pub path: String,
     pub api_key: String,
+    pub auth_scheme: UpstreamAuthScheme,
     pub body: Value,
     pub timeout_ms: u64,
     pub headers: Vec<(String, String)>,
 }
 
-/// Outcome of one buffered upstream provider HTTP attempt.
-#[derive(Debug, Clone)]
+/// Outcome of one upstream provider HTTP attempt (buffered or incremental SSE).
+#[derive(Debug)]
 pub enum ProviderAttemptOutcome {
     BufferedSuccess {
         status: u16,
         body: Value,
         raw_text: String,
         folded_from_sse: bool,
+    },
+    StreamingSuccess {
+        status: u16,
+        initial_chunks: Vec<Vec<u8>>,
+        rx: tokio::sync::mpsc::Receiver<Result<Vec<u8>, std::io::Error>>,
     },
     UpstreamHttpError {
         status: u16,
@@ -41,7 +56,7 @@ pub enum ProviderAttemptOutcome {
     },
 }
 
-fn advance_attempt(
+pub(crate) fn advance_attempt(
     state: SealedState<ProviderAttemptState>,
     event: ProviderAttemptEvent,
 ) -> Result<SealedState<ProviderAttemptState>, String> {
@@ -51,7 +66,7 @@ fn advance_attempt(
         .map_err(str::to_owned)
 }
 
-fn release_attempt(state: SealedState<ProviderAttemptState>) {
+pub(crate) fn release_attempt(state: SealedState<ProviderAttemptState>) {
     let _ = advance_attempt(state, ProviderAttemptEvent::Release);
 }
 
@@ -72,17 +87,33 @@ fn build_target_url(base_url: &str, path: &str) -> String {
     format!("{base}{suffix}")
 }
 
-fn is_reserved_header(lower_name: &str, has_api_key: bool) -> bool {
-    matches!(
+fn is_reserved_header(
+    lower_name: &str,
+    has_api_key: bool,
+    auth_scheme: UpstreamAuthScheme,
+) -> bool {
+    if matches!(
         lower_name,
         "content-type" | "content-length" | "host" | "transfer-encoding" | "connection"
-    ) || (has_api_key && lower_name == "authorization")
+    ) {
+        return true;
+    }
+    if !has_api_key {
+        return false;
+    }
+    match auth_scheme {
+        UpstreamAuthScheme::Bearer => lower_name == "authorization",
+        UpstreamAuthScheme::AnthropicApiKey => lower_name == "x-api-key",
+        UpstreamAuthScheme::GeminiApiKey => lower_name == "x-goog-api-key",
+    }
 }
 
-/// Filter custom provider headers, skipping empty entries and reserved wire headers.
+/// Filter custom provider headers, skipping empty entries and reserved wire headers
+/// for the active authentication scheme.
 pub fn filter_custom_headers(
     headers: &[(String, String)],
     has_api_key: bool,
+    auth_scheme: UpstreamAuthScheme,
 ) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for (name, val) in headers {
@@ -91,7 +122,7 @@ pub fn filter_custom_headers(
         if trimmed_name.is_empty() || trimmed_val.is_empty() {
             continue;
         }
-        if is_reserved_header(&trimmed_name.to_ascii_lowercase(), has_api_key) {
+        if is_reserved_header(&trimmed_name.to_ascii_lowercase(), has_api_key, auth_scheme) {
             continue;
         }
         out.push((trimmed_name.to_owned(), trimmed_val.to_owned()));
@@ -99,7 +130,78 @@ pub fn filter_custom_headers(
     out
 }
 
-async fn buffer_response_text(resp: reqwest::Response) -> Result<String, String> {
+pub(crate) fn build_auth_header_entries(
+    api_key: &str,
+    custom_headers: &[(String, String)],
+    auth_scheme: UpstreamAuthScheme,
+) -> Vec<(String, String)> {
+    let has_api_key = !api_key.is_empty();
+    let filtered = filter_custom_headers(custom_headers, has_api_key, auth_scheme);
+    let mut out = Vec::new();
+    if has_api_key {
+        match auth_scheme {
+            UpstreamAuthScheme::Bearer => {
+                out.push(("authorization".to_owned(), format!("Bearer {api_key}")));
+            }
+            UpstreamAuthScheme::AnthropicApiKey => {
+                out.push(("x-api-key".to_owned(), api_key.to_owned()));
+                let has_version = filtered
+                    .iter()
+                    .any(|(k, _)| k.eq_ignore_ascii_case("anthropic-version"));
+                if !has_version {
+                    out.push(("anthropic-version".to_owned(), "2023-06-01".to_owned()));
+                }
+            }
+            UpstreamAuthScheme::GeminiApiKey => {
+                out.push(("x-goog-api-key".to_owned(), api_key.to_owned()));
+            }
+        }
+    }
+    out.extend(filtered);
+    out
+}
+
+fn is_sensitive_auth_header(lower_name: &str) -> bool {
+    matches!(lower_name, "authorization" | "x-api-key" | "x-goog-api-key")
+}
+
+pub(crate) fn prepare_authorized_request(
+    req: &ProviderWireRequest,
+) -> Result<reqwest::RequestBuilder, String> {
+    let timeout = Duration::from_millis(req.timeout_ms.max(100));
+    let client = reqwest::Client::builder()
+        .timeout(timeout)
+        .build()
+        .map_err(|err| format!("HTTP_CLIENT_BUILD_ERROR: {err}"))?;
+
+    let url = build_target_url(&req.base_url, &req.path);
+    let mut request = client
+        .post(&url)
+        .header("content-type", "application/json")
+        .json(&req.body);
+    for (name, val) in build_auth_header_entries(&req.api_key, &req.headers, req.auth_scheme) {
+        if let (Ok(hn), Ok(mut hv)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(&val),
+        ) {
+            if is_sensitive_auth_header(&name.to_ascii_lowercase()) {
+                hv.set_sensitive(true);
+            }
+            request = request.header(hn, hv);
+        }
+    }
+    Ok(request)
+}
+
+pub(crate) fn is_sse_response(resp: &reqwest::Response) -> bool {
+    resp.headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|ct| ct.to_ascii_lowercase().contains("text/event-stream"))
+        .unwrap_or(false)
+}
+
+pub(crate) async fn buffer_response_text(resp: reqwest::Response) -> Result<String, String> {
     let mut bytes = Vec::new();
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
@@ -122,36 +224,15 @@ pub async fn execute_attempt(
         Err(msg) => return ProviderAttemptOutcome::TransportError { message: msg },
     };
 
-    let timeout = Duration::from_millis(req.timeout_ms.max(100));
-    let client = match reqwest::Client::builder().timeout(timeout).build() {
-        Ok(c) => c,
-        Err(err) => {
+    let request = match prepare_authorized_request(&req) {
+        Ok(r) => r,
+        Err(message) => {
             if let Ok(s_err) = advance_attempt(state, ProviderAttemptEvent::ReceiveTransportError) {
                 release_attempt(s_err);
             }
-            return ProviderAttemptOutcome::TransportError {
-                message: format!("HTTP_CLIENT_BUILD_ERROR: {err}"),
-            };
+            return ProviderAttemptOutcome::TransportError { message };
         }
     };
-
-    let url = build_target_url(&req.base_url, &req.path);
-    let has_api_key = !req.api_key.is_empty();
-    let mut request = client
-        .post(&url)
-        .header("content-type", "application/json")
-        .json(&req.body);
-    if has_api_key {
-        request = request.bearer_auth(&req.api_key);
-    }
-    for (name, val) in filter_custom_headers(&req.headers, has_api_key) {
-        if let (Ok(hn), Ok(hv)) = (
-            HeaderName::from_bytes(name.as_bytes()),
-            HeaderValue::from_str(&val),
-        ) {
-            request = request.header(hn, hv);
-        }
-    }
 
     let state = match advance_attempt(state, ProviderAttemptEvent::Send) {
         Ok(next) => next,
@@ -171,12 +252,7 @@ pub async fn execute_attempt(
     };
 
     let status = resp.status().as_u16();
-    let is_sse = resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .map(|ct| ct.to_ascii_lowercase().contains("text/event-stream"))
-        .unwrap_or(false);
+    let is_sse = is_sse_response(&resp);
 
     let raw_text = match buffer_response_text(resp).await {
         Ok(t) => t,

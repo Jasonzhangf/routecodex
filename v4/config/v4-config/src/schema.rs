@@ -36,6 +36,12 @@ pub(crate) enum RawModelsSpec {
     Map(BTreeMap<String, Value>),
 }
 
+#[derive(Debug, Clone, Deserialize, Default)]
+pub(crate) struct RawResponsesConfig {
+    #[serde(default)]
+    pub(crate) streaming: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct RawProviderConfig {
     #[serde(alias = "type", default)]
@@ -60,6 +66,8 @@ pub(crate) struct RawProviderConfig {
     pub(crate) enabled: Option<bool>,
     #[serde(default)]
     pub(crate) timeout: Option<u64>,
+    #[serde(default)]
+    pub(crate) responses: Option<RawResponsesConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -108,6 +116,18 @@ pub(crate) struct RawAuthEntry {
     pub(crate) secret_key: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize, Default)]
+pub(crate) struct RawAttemptStoreConfig {
+    #[serde(default, alias = "residenceTimeoutMs")]
+    pub(crate) residence_timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub(crate) struct RawServerExecutionConfig {
+    #[serde(default, alias = "attemptStore")]
+    pub(crate) attempt_store: Option<RawAttemptStoreConfig>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct RawServerConfig {
     #[serde(default = "default_true")]
@@ -116,6 +136,12 @@ pub(crate) struct RawServerConfig {
     pub(crate) port: u16,
     #[serde(default = "default_endpoints")]
     pub(crate) endpoints: Vec<String>,
+    #[serde(default, alias = "exposeModels")]
+    pub(crate) expose_models: Vec<String>,
+    #[serde(default, alias = "turnRouteSplit")]
+    pub(crate) turn_route_split: bool,
+    #[serde(default)]
+    pub(crate) execution: Option<RawServerExecutionConfig>,
     #[serde(default)]
     pub(crate) routes: BTreeMap<String, RawRoutePool>,
 }
@@ -351,6 +377,53 @@ pub(crate) fn extract_provider_meta(raw: &RawProviderConfig) -> ExtractedProvide
         vision_models,
         non_vision_models,
         provider_vision_capable,
+    }
+}
+
+/// Expand discovered secret-key handles (`provider_id -> [(alias, full_key_name)]`)
+/// into `RawAuthEntry` entries when a provider's auth declares `secretFile` with
+/// empty `entries` and no explicit `secretKey`.
+pub(crate) fn expand_discovered_secret_keys(
+    raw: &mut RawConfigToml,
+    discovered: &BTreeMap<String, Vec<(String, String)>>,
+) {
+    for (provider_id, handles) in discovered {
+        if handles.is_empty() {
+            continue;
+        }
+        let Some(provider) = raw.providers.get_mut(provider_id) else {
+            continue;
+        };
+        let Some(auth) = provider.auth.as_mut() else {
+            continue;
+        };
+        let has_explicit_secret_key = auth
+            .secret_key
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        let secret_file = auth
+            .secret_file
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if !auth.entries.is_empty() || has_explicit_secret_key {
+            continue;
+        }
+        let Some(secret_file) = secret_file.map(str::to_owned) else {
+            continue;
+        };
+        auth.entries = handles
+            .iter()
+            .map(|(alias, full_key)| RawAuthEntry {
+                alias: alias.clone(),
+                enabled: Some(true),
+                env: None,
+                api_key: None,
+                token_file: None,
+                secret_file: Some(secret_file.clone()),
+                secret_key: Some(full_key.clone()),
+            })
+            .collect();
     }
 }
 

@@ -8,8 +8,9 @@ use crate::compiled::{CompiledProvider, CompiledServer};
 use crate::schema::RawConfigToml;
 use pipeline_runtime::operators::{cmp, lut};
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::fmt;
-use v4_ontology::sealed::{ProviderId, SealedState};
+use v4_ontology::sealed::{ProviderId, SealedState, ServerId};
 use v4_ontology::states::ConfigManifestState;
 
 /// Structured configuration rejection error carrying a stable code and message.
@@ -49,6 +50,7 @@ impl std::error::Error for ConfigError {}
 pub struct ConfigRawSource {
     raw_toml: String,
     external_providers: Vec<(String, String)>,
+    discovered_secret_keys: BTreeMap<String, Vec<(String, String)>>,
 }
 
 impl ConfigRawSource {
@@ -56,6 +58,7 @@ impl ConfigRawSource {
         Self {
             raw_toml,
             external_providers: Vec::new(),
+            discovered_secret_keys: BTreeMap::new(),
         }
     }
 
@@ -66,7 +69,16 @@ impl ConfigRawSource {
         Self {
             raw_toml,
             external_providers,
+            discovered_secret_keys: BTreeMap::new(),
         }
+    }
+
+    pub fn with_discovered_secret_keys(
+        mut self,
+        discovered_secret_keys: BTreeMap<String, Vec<(String, String)>>,
+    ) -> Self {
+        self.discovered_secret_keys = discovered_secret_keys;
+        self
     }
 
     pub(crate) fn raw_toml(&self) -> &str {
@@ -75,6 +87,10 @@ impl ConfigRawSource {
 
     pub(crate) fn external_providers(&self) -> &[(String, String)] {
         &self.external_providers
+    }
+
+    pub(crate) fn discovered_secret_keys(&self) -> &BTreeMap<String, Vec<(String, String)>> {
+        &self.discovered_secret_keys
     }
 }
 
@@ -148,6 +164,14 @@ impl ConfigResourceRegistry {
     }
 }
 
+fn lookup_by_id<'a, T, Id: PartialEq>(
+    items: &'a [T],
+    id_of: fn(&T) -> &Id,
+    target: &Id,
+) -> Option<&'a T> {
+    lut::lookup_unique(items, |item| cmp::eq(id_of(item), target)).ok()
+}
+
 /// Stage 4 terminal sealed object published by `v4_config_publish_circuit`.
 #[derive(Debug)]
 pub struct ConfigManifest {
@@ -167,15 +191,24 @@ impl ConfigManifest {
         &self.resources.servers
     }
 
+    pub fn enabled_servers(&self) -> Vec<&CompiledServer> {
+        self.resources
+            .servers
+            .iter()
+            .filter(|server| server.enabled())
+            .collect()
+    }
+
+    pub fn server(&self, id: &ServerId) -> Option<&CompiledServer> {
+        lookup_by_id(&self.resources.servers, CompiledServer::id, id)
+    }
+
     pub fn providers(&self) -> &[CompiledProvider] {
         &self.resources.providers
     }
 
     pub fn provider(&self, id: &ProviderId) -> Option<&CompiledProvider> {
-        lut::lookup_unique(&self.resources.providers, |candidate| {
-            cmp::eq(candidate.id(), id)
-        })
-        .ok()
+        lookup_by_id(&self.resources.providers, CompiledProvider::id, id)
     }
 
     pub fn primary_server(&self) -> Option<&CompiledServer> {

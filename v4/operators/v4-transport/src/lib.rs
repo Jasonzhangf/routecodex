@@ -7,12 +7,15 @@
 pub mod credentials;
 pub mod http_client;
 pub mod sse_fold;
+pub mod stream_client;
 
-pub use credentials::resolve_static_credential;
+pub use credentials::{resolve_static_credential, resolve_static_credential_for_provider};
 pub use http_client::{
     execute_attempt, filter_custom_headers, ProviderAttemptOutcome, ProviderWireRequest,
+    UpstreamAuthScheme,
 };
 pub use sse_fold::fold_sse_to_completion_json;
+pub use stream_client::execute_streaming_attempt;
 pub use v4_ontology::sealed::DispatchAuth;
 pub use v4_ontology::states::{
     ProviderAttemptAction, ProviderAttemptEvent, ProviderAttemptState,
@@ -192,9 +195,9 @@ mod tests {
             ("Authorization".to_owned(), "Bearer override".to_owned()),
             ("Host".to_owned(), "evil.invalid".to_owned()),
         ];
-        let with_key = filter_custom_headers(&raw, true);
+        let with_key = filter_custom_headers(&raw, true, UpstreamAuthScheme::Bearer);
         assert_eq!(with_key, vec![("X-Custom".to_owned(), "val1".to_owned())]);
-        let without_key = filter_custom_headers(&raw, false);
+        let without_key = filter_custom_headers(&raw, false, UpstreamAuthScheme::Bearer);
         assert_eq!(
             without_key,
             vec![
@@ -202,5 +205,224 @@ mod tests {
                 ("Authorization".to_owned(), "Bearer override".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn auth_scheme_header_filtering_and_selection() {
+        let custom = vec![
+            ("Authorization".to_owned(), "Bearer user".to_owned()),
+            ("X-Api-Key".to_owned(), "custom-ant".to_owned()),
+            ("X-Goog-Api-Key".to_owned(), "custom-gem".to_owned()),
+            ("X-Trace".to_owned(), "t1".to_owned()),
+        ];
+
+        let bearer =
+            http_client::build_auth_header_entries("sk-b", &custom, UpstreamAuthScheme::Bearer);
+        assert_eq!(
+            bearer,
+            vec![
+                ("authorization".to_owned(), "Bearer sk-b".to_owned()),
+                ("X-Api-Key".to_owned(), "custom-ant".to_owned()),
+                ("X-Goog-Api-Key".to_owned(), "custom-gem".to_owned()),
+                ("X-Trace".to_owned(), "t1".to_owned()),
+            ]
+        );
+
+        let ant_default = http_client::build_auth_header_entries(
+            "sk-a",
+            &custom,
+            UpstreamAuthScheme::AnthropicApiKey,
+        );
+        assert_eq!(
+            ant_default,
+            vec![
+                ("x-api-key".to_owned(), "sk-a".to_owned()),
+                ("anthropic-version".to_owned(), "2023-06-01".to_owned()),
+                ("Authorization".to_owned(), "Bearer user".to_owned()),
+                ("X-Goog-Api-Key".to_owned(), "custom-gem".to_owned()),
+                ("X-Trace".to_owned(), "t1".to_owned()),
+            ]
+        );
+
+        let mut custom_with_ver = custom.clone();
+        custom_with_ver.push(("Anthropic-Version".to_owned(), "2024-10-22".to_owned()));
+        let ant_override = http_client::build_auth_header_entries(
+            "sk-a",
+            &custom_with_ver,
+            UpstreamAuthScheme::AnthropicApiKey,
+        );
+        assert!(ant_override.contains(&("x-api-key".to_owned(), "sk-a".to_owned())));
+        assert!(ant_override.contains(&("Anthropic-Version".to_owned(), "2024-10-22".to_owned())));
+        assert!(!ant_override.iter().any(|(k, v)| k == "anthropic-version" && v == "2023-06-01"));
+
+        let gem = http_client::build_auth_header_entries(
+            "sk-g",
+            &custom,
+            UpstreamAuthScheme::GeminiApiKey,
+        );
+        assert_eq!(
+            gem,
+            vec![
+                ("x-goog-api-key".to_owned(), "sk-g".to_owned()),
+                ("Authorization".to_owned(), "Bearer user".to_owned()),
+                ("X-Api-Key".to_owned(), "custom-ant".to_owned()),
+                ("X-Trace".to_owned(), "t1".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn resolve_static_credential_for_provider_scoped_matching_and_fail_closed() {
+        let p_scoped = unique_temp_path("scoped");
+        std::fs::write(
+            &p_scoped,
+            concat!(
+                "other.key1 = sk-other\n",
+                "SHARED = sk-unscoped\n",
+                "acme = sk-acme-exact\n",
+                "acme.empty = \"\"\n",
+                "acme.k1 = sk-acme-prefix\n",
+            ),
+        )
+        .expect("write scoped secret file");
+        let path_str = p_scoped.to_str().unwrap();
+
+        let pref = resolve_static_credential_for_provider(
+            Some("acme"),
+            "a1",
+            None,
+            None,
+            None,
+            Some(path_str),
+            None,
+        )
+        .expect("prefix match wins");
+        assert_eq!(pref, "sk-acme-prefix");
+
+        let exact_path = unique_temp_path("exact");
+        std::fs::write(&exact_path, "SHARED = sk-unscoped\nacme = sk-acme-exact\n")
+            .expect("write exact file");
+        let exact = resolve_static_credential_for_provider(
+            Some("acme"),
+            "a2",
+            None,
+            None,
+            None,
+            Some(exact_path.to_str().unwrap()),
+            None,
+        )
+        .expect("exact match beats unscoped");
+        assert_eq!(exact, "sk-acme-exact");
+
+        let fallback = resolve_static_credential_for_provider(
+            Some("beta"),
+            "b1",
+            None,
+            None,
+            None,
+            Some(path_str),
+            None,
+        )
+        .expect("unscoped fallback succeeds");
+        assert_eq!(fallback, "sk-unscoped");
+
+        let only_other = unique_temp_path("only-other");
+        std::fs::write(&only_other, "other.k1 = sk-other\nanother.k2 = sk-another\n")
+            .expect("write cross-provider file");
+        let err = resolve_static_credential_for_provider(
+            Some("acme"),
+            "a3",
+            None,
+            None,
+            None,
+            Some(only_other.to_str().unwrap()),
+            None,
+        )
+        .expect_err("other providers' scoped keys must fail closed");
+        assert!(err.contains("CRED_SECRET_KEY_MISSING"), "err={err}");
+
+        let _ = std::fs::remove_file(&p_scoped);
+        let _ = std::fs::remove_file(&exact_path);
+        let _ = std::fs::remove_file(&only_other);
+    }
+
+    #[test]
+    fn detect_deliverable_sse_line_distinguishes_reasoning_and_deliverable() {
+        let mut ev = None;
+        assert!(!stream_client::detect_deliverable_sse_line(&mut ev, "data: [DONE]"));
+        assert!(!stream_client::detect_deliverable_sse_line(
+            &mut ev,
+            r#"data: {"choices":[{"delta":{"role":"assistant","reasoning_content":"think"}}]}"#,
+        ));
+        assert!(stream_client::detect_deliverable_sse_line(
+            &mut ev,
+            r#"data: {"choices":[{"delta":{"content":"hi"}}]}"#,
+        ));
+        assert!(stream_client::detect_deliverable_sse_line(
+            &mut ev,
+            r#"data: {"choices":[{"delta":{"refusal":"no"}}]}"#,
+        ));
+        assert!(stream_client::detect_deliverable_sse_line(
+            &mut ev,
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{}"}}]}}]}"#,
+        ));
+
+        let mut resp_ev = None;
+        assert!(!stream_client::detect_deliverable_sse_line(
+            &mut resp_ev,
+            "event: response.reasoning_summary_text.delta",
+        ));
+        assert!(!stream_client::detect_deliverable_sse_line(
+            &mut resp_ev,
+            r#"data: {"type":"response.reasoning_summary_text.delta","delta":"hmm"}"#,
+        ));
+        assert!(!stream_client::detect_deliverable_sse_line(
+            &mut resp_ev,
+            r#"data: {"type":"response.output_item.done","item":{"type":"reasoning","summary":[]}}"#,
+        ));
+        assert!(stream_client::detect_deliverable_sse_line(
+            &mut resp_ev,
+            r#"data: {"type":"response.output_text.delta","delta":"ok"}"#,
+        ));
+        assert!(stream_client::detect_deliverable_sse_line(
+            &mut resp_ev,
+            r#"data: {"type":"response.function_call_arguments.delta","delta":"{\"a\":1}"}"#,
+        ));
+        assert!(stream_client::detect_deliverable_sse_line(
+            &mut resp_ev,
+            r#"data: {"type":"response.output_item.done","item":{"type":"function_call","name":"f"}}"#,
+        ));
+
+        let mut ant_ev = None;
+        assert!(!stream_client::detect_deliverable_sse_line(
+            &mut ant_ev,
+            "event: content_block_delta",
+        ));
+        assert!(!stream_client::detect_deliverable_sse_line(
+            &mut ant_ev,
+            r#"data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"step"}}"#,
+        ));
+        assert!(stream_client::detect_deliverable_sse_line(
+            &mut ant_ev,
+            r#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"hello"}}"#,
+        ));
+        assert!(stream_client::detect_deliverable_sse_line(
+            &mut ant_ev,
+            r#"data: {"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{\"x\":1}"}}"#,
+        ));
+
+        let mut gem_ev = None;
+        assert!(!stream_client::detect_deliverable_sse_line(
+            &mut gem_ev,
+            r#"data: {"candidates":[{"content":{"parts":[{"text":"why","thought":true}]}}]}"#,
+        ));
+        assert!(stream_client::detect_deliverable_sse_line(
+            &mut gem_ev,
+            r#"data: {"candidates":[{"content":{"parts":[{"text":"answer"}]}}]}"#,
+        ));
+        assert!(stream_client::detect_deliverable_sse_line(
+            &mut gem_ev,
+            r#"data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"go","args":{}}}]}}]}"#,
+        ));
     }
 }

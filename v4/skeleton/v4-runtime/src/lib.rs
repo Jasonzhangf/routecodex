@@ -1,10 +1,13 @@
 // @chip:circuit-pure
 //! RouteCodex V4 runtime composition root.
 
+pub mod access_log;
 pub mod candidate_plan;
 pub mod continuation_store;
 pub mod driver;
+pub mod images;
 pub mod server;
+pub mod watch;
 pub mod ws;
 
 pub use v4_ontology::states::{

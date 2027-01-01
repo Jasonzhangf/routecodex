@@ -4,10 +4,11 @@
 //! lifecycle state transitions and restart generation gating delegate to
 //! `v4_lifecycle_step_circuit()`.
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::process::Stdio;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pipeline_runtime::ontology::CompositeChip;
 use serde::{Deserialize, Serialize};
@@ -21,9 +22,19 @@ use crate::step_circuit::{
 use v4_ontology::states::{ServerSupervisorEvent, ServerSupervisorState};
 
 const STATE_FILE_NAME: &str = "supervisor-state.json";
+const SERVER_LOG_FILE_NAME: &str = "server.log";
 const DEFAULT_HEALTH_TIMEOUT_MS: u64 = 15_000;
 const POLL_INTERVAL_MS: u64 = 50;
 const CHILD_STOP_TIMEOUT_MS: u64 = 5_000;
+const LOG_TAIL_LINES: usize = 20;
+
+/// Listener endpoint persisted by the supervisor for multi-server health checks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListenerEndpoint {
+    pub server_id: String,
+    pub bind: String,
+    pub port: u16,
+}
 
 /// On-disk snapshot persisted atomically by the supervisor process.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +44,8 @@ pub struct SupervisorStateRecord {
     pub generation: u64,
     pub bind: String,
     pub port: u16,
+    #[serde(default)]
+    pub listeners: Vec<ListenerEndpoint>,
     pub config_path: String,
     pub state: String,
 }
@@ -40,6 +53,69 @@ pub struct SupervisorStateRecord {
 /// Canonical path to the supervisor state file inside `state_dir`.
 pub fn state_file_path(state_dir: &Path) -> PathBuf {
     state_dir.join(STATE_FILE_NAME)
+}
+
+fn server_log_path(state_dir: &Path) -> PathBuf {
+    state_dir.join(SERVER_LOG_FILE_NAME)
+}
+
+fn open_server_log_append(state_dir: &Path) -> Result<File, String> {
+    fs::create_dir_all(state_dir).map_err(|err| {
+        format!(
+            "failed to create supervisor state dir `{}`: {err}",
+            state_dir.display()
+        )
+    })?;
+    let path = server_log_path(state_dir);
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|err| format!("failed to open server log `{}`: {err}", path.display()))
+}
+
+fn log_supervisor_event(state_dir: &Path, event: &str, generation: u64, detail: serde_json::Value) {
+    let ts_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let line = serde_json::json!({
+        "ts_ms": ts_ms,
+        "component": "supervisor",
+        "event": event,
+        "generation": generation,
+        "supervisor_pid": std::process::id(),
+        "detail": detail,
+    });
+    if let Ok(mut file) = open_server_log_append(state_dir) {
+        if let Ok(mut bytes) = serde_json::to_vec(&line) {
+            bytes.push(b'\n');
+            let _ = file.write_all(&bytes);
+        }
+    }
+}
+
+fn read_log_tail(path: &Path, max_lines: usize) -> String {
+    let Ok(content) = fs::read_to_string(path) else {
+        return "(no log output)".to_string();
+    };
+    let lines: Vec<&str> = content.lines().collect();
+    if lines.is_empty() {
+        return "(no log output)".to_string();
+    }
+    let start = lines.len().saturating_sub(max_lines);
+    lines[start..].join("\n")
+}
+
+fn effective_listeners(rec: &SupervisorStateRecord) -> Vec<ListenerEndpoint> {
+    if !rec.listeners.is_empty() {
+        return rec.listeners.clone();
+    }
+    vec![ListenerEndpoint {
+        server_id: "default".to_string(),
+        bind: rec.bind.clone(),
+        port: rec.port,
+    }]
 }
 
 /// Read and parse `supervisor-state.json` from `state_dir`.
@@ -174,17 +250,51 @@ pub async fn wait_for_generation_health(
     ))
 }
 
+async fn wait_for_all_listeners_health(
+    listeners: &[ListenerEndpoint],
+    expected_gen: u64,
+    timeout_ms: u64,
+) -> Result<(), String> {
+    if listeners.is_empty() {
+        return Err("cannot verify health with zero listeners".to_string());
+    }
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    for ep in listeners {
+        let remaining_ms = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u64;
+        if remaining_ms == 0 {
+            return Err(format!(
+                "timed out after {timeout_ms}ms waiting for listener `{}` ({}:{}) generation={expected_gen}",
+                ep.server_id, ep.bind, ep.port
+            ));
+        }
+        wait_for_generation_health(&ep.bind, ep.port, expected_gen, remaining_ms)
+            .await
+            .map_err(|err| format!("listener `{}` health check failed: {err}", ep.server_id))?;
+    }
+    Ok(())
+}
+
 fn spawn_child(
     exe_path: &Path,
     config_path: &Path,
+    state_dir: &Path,
     generation: u64,
     supervisor_pid: u32,
 ) -> Result<Child, String> {
+    let stdout_file = open_server_log_append(state_dir)?;
+    let stderr_file = stdout_file
+        .try_clone()
+        .map_err(|err| format!("failed to clone server log handle: {err}"))?;
     Command::new(exe_path)
         .args(["server", "serve", "-c"])
         .arg(config_path)
         .args(["--generation", &generation.to_string()])
         .env("ROUTECODEX_V4_SUPERVISOR_PID", supervisor_pid.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout_file))
+        .stderr(Stdio::from(stderr_file))
         .spawn()
         .map_err(|err| {
             format!(
@@ -213,31 +323,43 @@ fn build_record(
     supervisor_pid: u32,
     child_pid: u32,
     generation: u64,
-    bind: &str,
-    port: u16,
+    listeners: &[ListenerEndpoint],
     config_path: &Path,
     state: ServerSupervisorState,
 ) -> SupervisorStateRecord {
+    let (bind, port) = listeners
+        .first()
+        .map(|ep| (ep.bind.clone(), ep.port))
+        .unwrap_or_default();
     SupervisorStateRecord {
         supervisor_pid,
         child_pid,
         generation,
-        bind: bind.to_string(),
+        bind,
         port,
+        listeners: listeners.to_vec(),
         config_path: config_path.display().to_string(),
         state: state_label(state).to_string(),
     }
 }
 
-/// Long-running single-writer supervisor loop handling `SIGUSR1` hot restarts
-/// and `SIGTERM`/`SIGINT` graceful shutdown.
-pub async fn run_supervisor_loop(
+/// Long-running single-writer supervisor loop validating `/health` across ALL
+/// listeners on startup and `SIGUSR1` hot restarts.
+pub async fn run_supervisor_loop_multi(
     config_path: PathBuf,
     state_dir: PathBuf,
-    bind: String,
-    port: u16,
+    listeners: Vec<ListenerEndpoint>,
     exe_path: PathBuf,
 ) -> Result<(), String> {
+    if listeners.is_empty() {
+        return Err("supervisor requires at least one listener endpoint".to_string());
+    }
+    fs::create_dir_all(&state_dir).map_err(|err| {
+        format!(
+            "failed to create supervisor state dir `{}`: {err}",
+            state_dir.display()
+        )
+    })?;
     let mut sigusr1 = signal(SignalKind::user_defined1())
         .map_err(|err| format!("failed to install SIGUSR1 handler: {err}"))?;
     let mut sigterm = signal(SignalKind::terminate())
@@ -246,17 +368,27 @@ pub async fn run_supervisor_loop(
         .map_err(|err| format!("failed to install SIGINT handler: {err}"))?;
     let supervisor_pid = std::process::id();
     let mut generation: u64 = 1;
-    let mut sup_state = drive_step(ServerSupervisorState::Stopped, ServerSupervisorEvent::Start, generation, false)?.next_state;
-    let mut child = spawn_child(&exe_path, &config_path, generation, supervisor_pid)?;
-    if let Err(err) = wait_for_generation_health(&bind, port, generation, DEFAULT_HEALTH_TIMEOUT_MS).await {
+    let mut sup_state =
+        drive_step(ServerSupervisorState::Stopped, ServerSupervisorEvent::Start, generation, false)?
+            .next_state;
+    log_supervisor_event(&state_dir, "supervisor_starting", generation, serde_json::json!({ "listeners": &listeners }));
+    let mut child = spawn_child(&exe_path, &config_path, &state_dir, generation, supervisor_pid)?;
+    if let Err(err) =
+        wait_for_all_listeners_health(&listeners, generation, DEFAULT_HEALTH_TIMEOUT_MS).await
+    {
         let _ = stop_child(&mut child).await;
         let _ = drive_step(sup_state, ServerSupervisorEvent::FatalError, generation, false);
+        log_supervisor_event(&state_dir, "supervisor_start_failed", generation, serde_json::json!({ "error": &err }));
         let _ = fs::remove_file(state_file_path(&state_dir));
         return Err(err);
     }
     sup_state = drive_step(sup_state, ServerSupervisorEvent::Ready, generation, true)?.next_state;
     let mut child_pid = child.id().unwrap_or(0);
-    write_state_atomic(&state_dir, &build_record(supervisor_pid, child_pid, generation, &bind, port, &config_path, sup_state))?;
+    write_state_atomic(
+        &state_dir,
+        &build_record(supervisor_pid, child_pid, generation, &listeners, &config_path, sup_state),
+    )?;
+    log_supervisor_event(&state_dir, "supervisor_serving", generation, serde_json::json!({ "child_pid": child_pid }));
 
     loop {
         tokio::select! {
@@ -265,13 +397,15 @@ pub async fn run_supervisor_loop(
                 let restarting = drive_step(sup_state, ServerSupervisorEvent::RequestRestart, generation, healthy)?;
                 sup_state = restarting.next_state;
                 let next_gen = restarting.next_generation;
-                write_state_atomic(&state_dir, &build_record(supervisor_pid, child_pid, generation, &bind, port, &config_path, sup_state))?;
+                write_state_atomic(&state_dir, &build_record(supervisor_pid, child_pid, generation, &listeners, &config_path, sup_state))?;
+                log_supervisor_event(&state_dir, "restart_requested", next_gen, serde_json::json!({ "prev_generation": generation, "healthy": healthy }));
                 sup_state = drive_step(sup_state, ServerSupervisorEvent::BeginDrain, generation, true)?.next_state;
                 stop_child(&mut child).await?;
-                let mut next_child = spawn_child(&exe_path, &config_path, next_gen, supervisor_pid)?;
-                if let Err(err) = wait_for_generation_health(&bind, port, next_gen, DEFAULT_HEALTH_TIMEOUT_MS).await {
+                let mut next_child = spawn_child(&exe_path, &config_path, &state_dir, next_gen, supervisor_pid)?;
+                if let Err(err) = wait_for_all_listeners_health(&listeners, next_gen, DEFAULT_HEALTH_TIMEOUT_MS).await {
                     let _ = stop_child(&mut next_child).await;
                     let _ = drive_step(sup_state, ServerSupervisorEvent::FatalError, next_gen, false);
+                    log_supervisor_event(&state_dir, "restart_failed", next_gen, serde_json::json!({ "error": &err }));
                     let _ = fs::remove_file(state_file_path(&state_dir));
                     return Err(err);
                 }
@@ -279,22 +413,26 @@ pub async fn run_supervisor_loop(
                 generation = next_gen;
                 child = next_child;
                 child_pid = child.id().unwrap_or(0);
-                write_state_atomic(&state_dir, &build_record(supervisor_pid, child_pid, generation, &bind, port, &config_path, sup_state))?;
+                write_state_atomic(&state_dir, &build_record(supervisor_pid, child_pid, generation, &listeners, &config_path, sup_state))?;
+                log_supervisor_event(&state_dir, "restart_complete", generation, serde_json::json!({ "child_pid": child_pid }));
             }
             _ = sigterm.recv() => {
                 let _ = drive_step(sup_state, ServerSupervisorEvent::Stop, generation, true);
+                log_supervisor_event(&state_dir, "supervisor_stopping", generation, serde_json::json!({ "signal": "SIGTERM" }));
                 let _ = stop_child(&mut child).await;
                 let _ = fs::remove_file(state_file_path(&state_dir));
                 return Ok(());
             }
             _ = sigint.recv() => {
                 let _ = drive_step(sup_state, ServerSupervisorEvent::Stop, generation, true);
+                log_supervisor_event(&state_dir, "supervisor_stopping", generation, serde_json::json!({ "signal": "SIGINT" }));
                 let _ = stop_child(&mut child).await;
                 let _ = fs::remove_file(state_file_path(&state_dir));
                 return Ok(());
             }
             exit = child.wait() => {
                 let _ = drive_step(sup_state, ServerSupervisorEvent::FatalError, generation, false);
+                log_supervisor_event(&state_dir, "child_exited_unexpectedly", generation, serde_json::json!({ "exit": format!("{exit:?}") }));
                 let _ = fs::remove_file(state_file_path(&state_dir));
                 return Err(format!("supervisor child exited unexpectedly: {exit:?}"));
             }
@@ -302,8 +440,98 @@ pub async fn run_supervisor_loop(
     }
 }
 
+/// Single-listener wrapper delegating to [`run_supervisor_loop_multi`].
+pub async fn run_supervisor_loop(
+    config_path: PathBuf,
+    state_dir: PathBuf,
+    bind: String,
+    port: u16,
+    exe_path: PathBuf,
+) -> Result<(), String> {
+    let listeners = vec![ListenerEndpoint {
+        server_id: "default".to_string(),
+        bind,
+        port,
+    }];
+    run_supervisor_loop_multi(config_path, state_dir, listeners, exe_path).await
+}
+
+/// Spawn `<exe_path> start -c <config_path> --state-dir <state_dir> --foreground`
+/// detached (stdout/stderr appended to `<state_dir>/server.log`), and wait until
+/// `supervisor-state.json` reports `Serving` and ALL listeners pass `/health`.
+pub async fn spawn_detached_supervisor(
+    exe_path: &Path,
+    config_path: &Path,
+    state_dir: &Path,
+    timeout_ms: u64,
+) -> Result<SupervisorStateRecord, String> {
+    let stdout_file = open_server_log_append(state_dir)?;
+    let stderr_file = stdout_file
+        .try_clone()
+        .map_err(|err| format!("failed to clone server log handle: {err}"))?;
+    let log_path = server_log_path(state_dir);
+
+    let mut cmd = Command::new(exe_path);
+    cmd.args(["start", "-c"])
+        .arg(config_path)
+        .args(["--state-dir"])
+        .arg(state_dir)
+        .arg("--foreground")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout_file))
+        .stderr(Stdio::from(stderr_file));
+    // SAFETY: setsid() is async-signal-safe and detaches the daemon into its own session.
+    unsafe {
+        cmd.pre_exec(|| {
+            let _ = libc::setsid();
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().map_err(|err| {
+        format!(
+            "failed to spawn detached supervisor `{}`: {err}",
+            exe_path.display()
+        )
+    })?;
+
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    while Instant::now() < deadline {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|err| format!("failed to poll detached supervisor exit: {err}"))?
+        {
+            let tail = read_log_tail(&log_path, LOG_TAIL_LINES);
+            return Err(format!(
+                "detached supervisor exited early with status {status}; log tail ({}):\n{tail}",
+                log_path.display()
+            ));
+        }
+        if let Ok(curr) = read_state(state_dir) {
+            if curr.state == "Serving" && is_pid_alive(curr.supervisor_pid) {
+                let remaining = deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_millis() as u64;
+                wait_for_all_listeners_health(
+                    &effective_listeners(&curr),
+                    curr.generation,
+                    remaining.max(1_000),
+                )
+                .await?;
+                return Ok(curr);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(POLL_INTERVAL_MS)).await;
+    }
+
+    let tail = read_log_tail(&log_path, LOG_TAIL_LINES);
+    Err(format!(
+        "timed out after {timeout_ms}ms waiting for detached supervisor Serving state; log tail ({}):\n{tail}",
+        log_path.display()
+    ))
+}
+
 /// Signal the running supervisor with `SIGUSR1` and wait until a newer
-/// generation is persisted and passes `/health`.
+/// generation is persisted and ALL listeners pass `/health`.
 pub async fn request_restart(
     state_dir: &Path,
     timeout_ms: u64,
@@ -321,7 +549,12 @@ pub async fn request_restart(
                 let remaining = deadline
                     .saturating_duration_since(Instant::now())
                     .as_millis() as u64;
-                wait_for_generation_health(&curr.bind, curr.port, curr.generation, remaining.max(1_000)).await?;
+                wait_for_all_listeners_health(
+                    &effective_listeners(&curr),
+                    curr.generation,
+                    remaining.max(1_000),
+                )
+                .await?;
                 return Ok(curr);
             }
         }

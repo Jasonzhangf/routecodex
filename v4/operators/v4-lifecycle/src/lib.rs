@@ -13,7 +13,8 @@ pub use step_circuit::{
 };
 pub use supervisor::{
     is_pid_alive, query_status, read_state, request_restart, request_stop, run_supervisor_loop,
-    state_file_path, wait_for_generation_health, write_state_atomic, SupervisorStateRecord,
+    run_supervisor_loop_multi, spawn_detached_supervisor, state_file_path,
+    wait_for_generation_health, write_state_atomic, ListenerEndpoint, SupervisorStateRecord,
 };
 pub use v4_ontology::states::{
     HandoffLeaseAction, HandoffLeaseEvent, HandoffLeaseState, ServerSupervisorAction,
@@ -109,6 +110,11 @@ mod tests {
             generation: 3,
             bind: "127.0.0.1".to_string(),
             port: 14444,
+            listeners: vec![ListenerEndpoint {
+                server_id: "main".to_string(),
+                bind: "127.0.0.1".to_string(),
+                port: 14444,
+            }],
             config_path: "/example/config.toml".to_string(),
             state: "Serving".to_string(),
         };
@@ -123,7 +129,37 @@ mod tests {
         assert_eq!(status["state"], "Serving");
         assert_eq!(status["alive"], true);
         assert_eq!(status["child_alive"], false);
+        assert_eq!(status["listeners"][0]["server_id"], "main");
+        assert_eq!(status["listeners"][0]["port"], 14444);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn listener_endpoint_serialization_and_legacy_default() {
+        let ep = ListenerEndpoint {
+            server_id: "secondary".to_string(),
+            bind: "0.0.0.0".to_string(),
+            port: 17777,
+        };
+        let raw_ep = serde_json::to_string(&ep).expect("serialize endpoint");
+        let parsed_ep: ListenerEndpoint =
+            serde_json::from_str(&raw_ep).expect("deserialize endpoint");
+        assert_eq!(parsed_ep, ep);
+
+        let legacy_json = r#"{
+            "supervisor_pid": 123,
+            "child_pid": 456,
+            "generation": 2,
+            "bind": "127.0.0.1",
+            "port": 14444,
+            "config_path": "/example/config.toml",
+            "state": "Serving"
+        }"#;
+        let legacy: SupervisorStateRecord =
+            serde_json::from_str(legacy_json).expect("deserialize legacy record");
+        assert!(legacy.listeners.is_empty());
+        assert_eq!(legacy.bind, "127.0.0.1");
+        assert_eq!(legacy.port, 14444);
     }
 }

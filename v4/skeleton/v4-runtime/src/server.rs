@@ -1,11 +1,13 @@
-//! Thin Axum HTTP/SSE/WS listener and route dispatch shell.
+//! Thin Axum HTTP/SSE/WS multi-port listener and route dispatch shell.
 //!
 //! Registered in `tools/v4-ast-gate/shell-allowlist.json`.
 
+use std::collections::VecDeque;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use axum::body::Body;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -15,10 +17,15 @@ use serde_json::{json, Value};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
+use tokio::task::JoinHandle;
 use v4_config::ConfigManifest;
 use v4_protocol::{format_sse_frame, WireProtocol};
+use v4_router::HealthStore;
 
+use crate::candidate_plan::build_models_list_json;
+use crate::continuation_store::ContinuationStore;
 use crate::driver::{handle_proxy_request_with_session, AppState, DriverOutcome};
+use crate::images::handle_images_generations;
 use crate::ws::get_responses_ws;
 
 struct AbortEntryGuard {
@@ -37,10 +44,16 @@ impl Drop for AbortEntryGuard {
 async fn get_health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(json!({
         "status": "ok",
-        "version": "v4-m5",
+        "version": "v4-m6",
         "generation": state.generation,
-        "supervisor_pid": state.supervisor_pid
+        "supervisor_pid": state.supervisor_pid,
+        "server_id": state.server.id().as_str(),
+        "port": state.server.port(),
     }))
+}
+
+async fn get_models(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(build_models_list_json(&state.server))
 }
 
 async fn get_inspect(State(state): State<Arc<AppState>>) -> impl IntoResponse {
@@ -71,7 +84,6 @@ async fn trigger_transport_abort(state: &AppState, peer: SocketAddr, reason: &st
         .and_then(|map| map.get(&peer).cloned());
     if let Some(notify) = maybe_notify {
         notify.notify_one();
-        // Wait for the outer TCP relay to close both sockets so zero HTTP bytes are emitted.
         std::future::pending::<Response>().await
     } else {
         StatusCode::BAD_GATEWAY.into_response()
@@ -85,6 +97,15 @@ fn extract_session_header(headers: &HeaderMap) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
+}
+
+fn sse_response_headers(resp: &mut Response) {
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
 }
 
 async fn dispatch_http_proxy(
@@ -118,12 +139,30 @@ async fn dispatch_http_proxy(
                 .collect::<Vec<_>>()
                 .concat();
             let mut resp = (StatusCode::OK, body).into_response();
-            let headers = resp.headers_mut();
-            headers.insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("text/event-stream"),
+            sse_response_headers(&mut resp);
+            resp
+        }
+        DriverOutcome::StreamingSse {
+            status,
+            initial_chunks,
+            rx,
+        } => {
+            let pending = VecDeque::from(initial_chunks);
+            let stream = futures_util::stream::unfold(
+                (pending, rx),
+                |(mut pending, mut rx)| async move {
+                    if let Some(chunk) = pending.pop_front() {
+                        return Some((Ok::<Vec<u8>, std::io::Error>(chunk), (pending, rx)));
+                    }
+                    rx.recv().await.map(|item| (item, (pending, rx)))
+                },
             );
-            headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+            let code = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+            let mut resp = Response::builder()
+                .status(code)
+                .body(Body::from_stream(stream))
+                .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response());
+            sse_response_headers(&mut resp);
             resp
         }
         DriverOutcome::TransportAbort { reason } => {
@@ -183,9 +222,17 @@ async fn post_gemini_models(
     .await
 }
 
+async fn post_images_generations(
+    State(state): State<Arc<AppState>>,
+    Json(req_body): Json<Value>,
+) -> Response {
+    handle_images_generations(state, req_body).await
+}
+
 fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/health", get(get_health))
+        .route("/v1/models", get(get_models))
         .route("/_routecodex/inspect", get(get_inspect))
         .route(
             "/v1/chat/completions",
@@ -199,6 +246,7 @@ fn build_router(state: Arc<AppState>) -> Router {
             "/v1/messages",
             json_proxy_route(WireProtocol::AnthropicMessages),
         )
+        .route("/v1/images/generations", post(post_images_generations))
         .route("/v1beta/models/*model_action", post(post_gemini_models))
         .with_state(state)
 }
@@ -265,16 +313,10 @@ async fn relay_connection(client: TcpStream, inner_addr: SocketAddr, state: Arc<
     }
 }
 
-/// Run the V4 HTTP/WS server in foreground using the primary enabled server configuration.
-pub async fn run_server(
-    manifest: ConfigManifest,
-    generation: u64,
-    supervisor_pid: u32,
-) -> Result<(), String> {
-    let primary = manifest
-        .primary_server()
-        .ok_or_else(|| "CFG_NO_ENABLED_SERVER: no enabled server in manifest".to_owned())?;
-    let bind_addr = format!("{}:{}", primary.bind(), primary.port());
+async fn spawn_listener(
+    state: Arc<AppState>,
+) -> Result<(JoinHandle<()>, JoinHandle<()>), String> {
+    let bind_addr = format!("{}:{}", state.server.bind(), state.server.port());
     let outer_listener = TcpListener::bind(&bind_addr)
         .await
         .map_err(|err| format!("SERVER_BIND_FAILED `{bind_addr}`: {err}"))?;
@@ -285,17 +327,6 @@ pub async fn run_server(
         .local_addr()
         .map_err(|err| format!("SERVER_INNER_ADDR_FAILED: {err}"))?;
 
-    let effective_generation = if generation == 0 { 1 } else { generation };
-    let effective_supervisor_pid = if supervisor_pid == 0 {
-        std::process::id()
-    } else {
-        supervisor_pid
-    };
-    let state = Arc::new(AppState::new(
-        manifest,
-        effective_generation,
-        effective_supervisor_pid,
-    ));
     let router = build_router(state.clone());
     let axum_task = tokio::spawn(async move {
         let _ = axum::serve(
@@ -304,42 +335,81 @@ pub async fn run_server(
         )
         .await;
     });
-
     tracing::info!(
         %bind_addr,
-        generation = effective_generation,
-        supervisor_pid = effective_supervisor_pid,
+        server_id = %state.server.id().as_str(),
+        generation = state.generation,
+        supervisor_pid = state.supervisor_pid,
         "rccv4 server listening"
     );
+    let accept_task = tokio::spawn(async move {
+        while let Ok((client, _)) = outer_listener.accept().await {
+            let conn_state = state.clone();
+            tokio::spawn(relay_connection(client, inner_addr, conn_state));
+        }
+    });
+    Ok((axum_task, accept_task))
+}
+
+/// Run all enabled V4 HTTP/WS servers concurrently, sharing health and continuation stores.
+pub async fn run_server(
+    manifest: ConfigManifest,
+    generation: u64,
+    supervisor_pid: u32,
+) -> Result<(), String> {
+    let enabled = manifest.enabled_servers();
+    if enabled.is_empty() {
+        return Err("CFG_NO_ENABLED_SERVER: no enabled server in manifest".to_owned());
+    }
+    let servers: Vec<_> = enabled.into_iter().cloned().collect();
+    let effective_generation = if generation == 0 { 1 } else { generation };
+    let effective_supervisor_pid = if supervisor_pid == 0 {
+        std::process::id()
+    } else {
+        supervisor_pid
+    };
+    let shared_manifest = Arc::new(manifest);
+    let shared_health = Arc::new(HealthStore::new());
+    let shared_cont = Arc::new(ContinuationStore::default());
+
+    let mut tasks: Vec<JoinHandle<()>> = Vec::with_capacity(servers.len() * 2);
+    for srv in servers {
+        let state = Arc::new(AppState::for_server(
+            shared_manifest.clone(),
+            srv,
+            shared_health.clone(),
+            shared_cont.clone(),
+            effective_generation,
+            effective_supervisor_pid,
+        ));
+        match spawn_listener(state).await {
+            Ok((axum_task, accept_task)) => {
+                tasks.push(axum_task);
+                tasks.push(accept_task);
+            }
+            Err(err) => {
+                for task in tasks {
+                    task.abort();
+                }
+                return Err(err);
+            }
+        }
+    }
+
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
         let mut sigterm = signal(SignalKind::terminate())
             .map_err(|err| format!("SERVER_SIGTERM_HOOK_FAILED: {err}"))?;
-        loop {
-            tokio::select! {
-                _ = sigterm.recv() => {
-                    tracing::info!(generation = effective_generation, "rccv4 child received SIGTERM");
-                    break;
-                }
-                accepted = outer_listener.accept() => {
-                    let Ok((client, _)) = accepted else {
-                        break;
-                    };
-                    let conn_state = state.clone();
-                    tokio::spawn(relay_connection(client, inner_addr, conn_state));
-                }
-            }
-        }
+        sigterm.recv().await;
+        tracing::info!(generation = effective_generation, "rccv4 child received SIGTERM");
     }
     #[cfg(not(unix))]
-    loop {
-        let Ok((client, _)) = outer_listener.accept().await else {
-            break;
-        };
-        let conn_state = state.clone();
-        tokio::spawn(relay_connection(client, inner_addr, conn_state));
+    {
+        let _ = tokio::signal::ctrl_c().await;
     }
-    axum_task.abort();
+    for task in tasks {
+        task.abort();
+    }
     Ok(())
 }
