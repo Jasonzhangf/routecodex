@@ -20,3 +20,60 @@ else
   echo "RouteCodex governance: cannot run Git main protection verification (cargo or v3/ci/Cargo.toml missing)." >&2
   exit 1
 fi
+
+run_nn_code_check() {
+  nn_scope="$1"
+  nn_config="$2"
+
+  if command -v nn-code >/dev/null 2>&1; then
+    nn_bin="$(command -v nn-code)"
+  elif [ -x "$HOME/.local/bin/nn-code" ]; then
+    nn_bin="$HOME/.local/bin/nn-code"
+  else
+    if [ "${NN_CODE_REQUIRED:-0}" = "1" ]; then
+      echo "[pre-commit] nn-code not installed and NN_CODE_REQUIRED=1" >&2
+      exit 1
+    fi
+    echo "[pre-commit] nn-code not installed, skipping local AST/flow check" >&2
+    return 0
+  fi
+
+  set +e
+  if [ -n "$nn_scope" ]; then
+    nn_out="$("$nn_bin" check --repo . --staged --scope "$nn_scope" --config "$nn_config" --compact 2>&1)"
+  else
+    nn_out="$("$nn_bin" check --repo . --staged --config "$nn_config" --compact 2>&1)"
+  fi
+  nn_rc=$?
+  set -e
+
+  case "$nn_rc" in
+    0)
+      return 0
+      ;;
+    1|4)
+      printf '%s\n' "$nn_out" >&2
+      exit "$nn_rc"
+      ;;
+    2)
+      echo "[pre-commit] nn-code check incomplete (RC=2); gaps detected:" >&2
+      printf '%s\n' "$nn_out" >&2
+      if [ "${NN_CODE_CHECK_STRICT_INCOMPLETE:-0}" = "1" ]; then
+        exit 2
+      fi
+      return 0
+      ;;
+    *)
+      printf '%s\n' "$nn_out" >&2
+      exit "$nn_rc"
+      ;;
+  esac
+}
+
+if [ -f v4/.nncode/checks.toml ] && [ -n "$(git diff --cached --name-only -- v4)" ]; then
+  run_nn_code_check v4 v4/.nncode/checks.toml
+fi
+
+if [ -f .nncode/checks.toml ] && [ -n "$(git diff --cached --name-only -- . ':(exclude)v4')" ]; then
+  run_nn_code_check "" .nncode/checks.toml
+fi

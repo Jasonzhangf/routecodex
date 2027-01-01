@@ -65,15 +65,20 @@ fn forbidden_derives(attrs: &[Attribute]) -> Vec<(String, usize)> {
         if !attr.path().is_ident("derive") {
             continue;
         }
-        let _ = attr.parse_nested_meta(|meta| {
-            if let Some(seg) = meta.path.segments.last() {
-                let name = seg.ident.to_string();
-                if FORBIDDEN_DERIVES.contains(&name.as_str()) {
-                    found.push((name, seg.ident.span().start().line));
+        if attr
+            .parse_nested_meta(|meta| {
+                if let Some(seg) = meta.path.segments.last() {
+                    let name = seg.ident.to_string();
+                    if FORBIDDEN_DERIVES.contains(&name.as_str()) {
+                        found.push((name, seg.ident.span().start().line));
+                    }
                 }
-            }
-            Ok(())
-        });
+                Ok(())
+            })
+            .is_err()
+        {
+            // Ignore non-meta derive attribute tokens.
+        }
     }
     found
 }
