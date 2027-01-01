@@ -232,6 +232,10 @@ impl CompiledProvider {
         self.model_turn_limits.get(model.trim()).copied()
     }
 
+    pub fn model_turn_limits(&self) -> &BTreeMap<String, u64> {
+        &self.model_turn_limits
+    }
+
     pub fn model_supports_vision(&self, model: &str) -> bool {
         let key = model.trim();
         logic::or(

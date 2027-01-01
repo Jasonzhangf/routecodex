@@ -63,7 +63,7 @@ impl SseLineTranslator for ProtocolSseTranslator {
     }
 }
 
-use crate::access_log::{emit_access_log, next_req_seq, sanitize_error_hint, AccessLogEntry};
+use crate::access_log::{emit_access_log, next_req_seq, sanitize_error_hint, unix_ts_ms, AccessLogEntry};
 use crate::candidate_plan::{
     auth_scheme_for_protocol, classify_route, effective_residence_timeout_ms,
     expand_all_tiers_with_context, extract_session_key, find_interface_override,
@@ -73,6 +73,7 @@ use crate::candidate_plan::{
     success_health_event,
 };
 use crate::continuation_store::ContinuationStore;
+use crate::event_ring::{EventRing, RecentEvent};
 use crate::slot_store::{acquire_provider_slot, SlotStore};
 
 const MAX_ATTEMPTS: usize = 32;
@@ -84,18 +85,21 @@ pub struct AppState {
     pub health_store: Arc<HealthStore>,
     pub continuation_store: Arc<ContinuationStore>,
     pub slot_store: Arc<SlotStore>,
+    pub event_ring: Arc<EventRing>,
     pub abort_map: Arc<Mutex<HashMap<SocketAddr, Arc<Notify>>>>,
     pub generation: u64,
     pub supervisor_pid: u32,
 }
 
 impl AppState {
+    #[allow(clippy::too_many_arguments)]
     pub fn for_server(
         manifest: Arc<ConfigManifest>,
         server: CompiledServer,
         health_store: Arc<HealthStore>,
         continuation_store: Arc<ContinuationStore>,
         slot_store: Arc<SlotStore>,
+        event_ring: Arc<EventRing>,
         generation: u64,
         supervisor_pid: u32,
     ) -> Self {
@@ -105,6 +109,7 @@ impl AppState {
             health_store,
             continuation_store,
             slot_store,
+            event_ring,
             abort_map: Arc::new(Mutex::new(HashMap::new())),
             generation,
             supervisor_pid,
@@ -464,6 +469,7 @@ fn endpoint_for_protocol(proto: WireProtocol) -> &'static str {
 
 #[allow(clippy::too_many_arguments)]
 fn log_event(
+    event_ring: &EventRing,
     event: &str,
     req_seq: u64,
     server_id: &str,
@@ -482,6 +488,8 @@ fn log_event(
     usage: Option<&StreamUsageSummary>,
     error_hint: Option<&str>,
 ) {
+    let latency_ms = started.elapsed().as_millis() as u64;
+    let endpoint = endpoint_for_protocol(entry_protocol);
     emit_access_log(&AccessLogEntry {
         event,
         req_seq: Some(req_seq),
@@ -489,7 +497,7 @@ fn log_event(
         port,
         entry_protocol: entry_protocol.as_str(),
         route_pool: Some(route_pool),
-        endpoint: Some(endpoint_for_protocol(entry_protocol)),
+        endpoint: Some(endpoint),
         project,
         color_key,
         session_id,
@@ -498,13 +506,36 @@ fn log_event(
         key_alias,
         stream,
         status,
-        latency_ms: started.elapsed().as_millis() as u64,
+        latency_ms,
         finish_reason: usage.and_then(|u| u.finish_reason.as_deref()),
         usage_in: usage.and_then(|u| u.input_tokens),
         usage_out: usage.and_then(|u| u.output_tokens),
         usage_cached: usage.and_then(|u| u.cached_tokens),
         usage_total: usage.and_then(|u| u.total_tokens),
         error_hint,
+    });
+    event_ring.push(RecentEvent {
+        ts: unix_ts_ms(),
+        event: event.to_owned(),
+        req_seq,
+        server_id: server_id.to_owned(),
+        port,
+        entry_protocol: entry_protocol.as_str().to_owned(),
+        route_pool: route_pool.to_owned(),
+        endpoint: endpoint.to_owned(),
+        project: project.map(str::to_owned),
+        target_provider: provider_id.to_owned(),
+        target_model: model.to_owned(),
+        key_alias: key_alias.to_owned(),
+        stream,
+        status,
+        latency_ms,
+        finish_reason: usage.and_then(|u| u.finish_reason.clone()),
+        usage_in: usage.and_then(|u| u.input_tokens),
+        usage_out: usage.and_then(|u| u.output_tokens),
+        usage_cached: usage.and_then(|u| u.cached_tokens),
+        usage_total: usage.and_then(|u| u.total_tokens),
+        error_hint: error_hint.map(str::to_owned),
     });
 }
 
@@ -642,6 +673,7 @@ pub async fn handle_proxy_request_with_context(
                 Ok(guard) => guard,
                 Err(code) => {
                     log_event(
+                        &state.event_ring,
                         "failed", req_seq, state.server.id().as_str(), state.server.port(),
                         entry_protocol, &classified.primary_pool, project.as_deref(), color_key.as_deref(),
                         session_key.as_deref(), provider_id.as_str(), &effective_model, &dispatch.key_alias,
@@ -661,6 +693,7 @@ pub async fn handle_proxy_request_with_context(
             None => None,
         };
         log_event(
+            &state.event_ring,
             "route_selected", req_seq, state.server.id().as_str(), state.server.port(),
             entry_protocol, &classified.primary_pool, project.as_deref(), color_key.as_deref(),
             session_key.as_deref(),
@@ -701,10 +734,12 @@ pub async fn handle_proxy_request_with_context(
                 let prov_owned = provider_id.as_str().to_owned();
                 let model_owned = effective_model.clone();
                 let key_owned = dispatch.key_alias.clone();
+                let ring_owned = state.event_ring.clone();
                 tokio::spawn(async move {
                     let _slot_guard = slot_guard;
                     let usage = usage_rx.await.unwrap_or_default();
                     log_event(
+                        &ring_owned,
                         "completed", req_seq, &srv_id, srv_port,
                         entry_protocol, &pool_owned, project_owned.as_deref(), color_owned.as_deref(),
                         session_owned.as_deref(),
@@ -740,6 +775,7 @@ pub async fn handle_proxy_request_with_context(
                         }
                         store_continuation_snapshot(&state, history_items, &outcome);
                         log_event(
+                            &state.event_ring,
                             "completed", req_seq, state.server.id().as_str(), state.server.port(),
                             entry_protocol, &classified.primary_pool, project.as_deref(), color_key.as_deref(),
                             session_key.as_deref(),
@@ -772,6 +808,7 @@ pub async fn handle_proxy_request_with_context(
                             }
                         }
                         log_event(
+                            &state.event_ring,
                             "failed", req_seq, state.server.id().as_str(), state.server.port(),
                             entry_protocol, &classified.primary_pool, project.as_deref(), color_key.as_deref(),
                             session_key.as_deref(),
@@ -789,6 +826,7 @@ pub async fn handle_proxy_request_with_context(
             ProviderAttemptOutcome::UpstreamHttpError { status, body } => {
                 let hint = sanitize_error_hint(&body);
                 log_event(
+                    &state.event_ring,
                     "failed", req_seq, state.server.id().as_str(), state.server.port(),
                     entry_protocol, &classified.primary_pool, project.as_deref(), color_key.as_deref(),
                     session_key.as_deref(),
@@ -843,6 +881,7 @@ pub async fn handle_proxy_request_with_context(
             ProviderAttemptOutcome::TransportError { message } => {
                 let hint = sanitize_error_hint(&message);
                 log_event(
+                    &state.event_ring,
                     "failed", req_seq, state.server.id().as_str(), state.server.port(),
                     entry_protocol, &classified.primary_pool, project.as_deref(), color_key.as_deref(),
                     session_key.as_deref(),
