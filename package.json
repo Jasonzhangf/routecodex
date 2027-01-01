@@ -208,7 +208,8 @@
     "verify:v4-foundation-red": "npm --prefix v4 run verify:v4-foundation-red",
     "build:v4": "npm --prefix v4 run build",
     "test:v4": "npm --prefix v4 run test",
-    "verify:v4": "npm --prefix v4 run verify:ci"
+    "verify:v4": "npm --prefix v4 run verify:ci",
+    "pack:v4:release": "bash scripts/v4/pack-release.sh"
   },
   "dependencies": {
     "ajv": "^8.18.0",

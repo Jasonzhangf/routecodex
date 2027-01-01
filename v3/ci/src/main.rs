@@ -97,6 +97,7 @@ fn run() -> Result<()> {
 
     let mut v3_rust_files = Vec::new();
     let mut v4_rust_files = Vec::new();
+    let mut crate_rust_files = Vec::new();
     for entry in &entries {
         let path = entry.path.to_string_lossy();
         if path.ends_with(".rs") && !path.starts_with("v3/ci/") {
@@ -104,6 +105,8 @@ fn run() -> Result<()> {
                 v3_rust_files.push(entry);
             } else if path.starts_with("v4/") {
                 v4_rust_files.push(entry);
+            } else if path.starts_with("crates/") {
+                crate_rust_files.push(entry);
             } else if !entry.deleted {
                 return Err(format!("affected Rust compile evidence unavailable; no declared fast-gate owner for: {path}"));
             }
@@ -113,28 +116,34 @@ fn run() -> Result<()> {
         }
     }
 
-    let evidence = if v3_rust_files.is_empty() && v4_rust_files.is_empty() {
-        "no product Rust compile applicable"
-    } else if scope_only {
-        "affected Rust compile deferred to scoped test job"
-    } else {
-        let v3_checked = if v3_rust_files.is_empty() {
-            false
+    let evidence =
+        if v3_rust_files.is_empty() && v4_rust_files.is_empty() && crate_rust_files.is_empty() {
+            "no product Rust compile applicable"
+        } else if scope_only {
+            "affected Rust compile deferred to scoped test job"
         } else {
-            check_cargo_packages("v3/Cargo.toml", "V3", &v3_rust_files)?
+            let v3_checked = if v3_rust_files.is_empty() {
+                false
+            } else {
+                check_cargo_packages("v3/Cargo.toml", "V3", &v3_rust_files)?
+            };
+            let crates_checked = if crate_rust_files.is_empty() {
+                false
+            } else {
+                check_v4_shared_crates(&crate_rust_files)?
+            };
+            let v4_checked = if v4_rust_files.is_empty() || crates_checked {
+                false
+            } else {
+                check_cargo_packages("v4/Cargo.toml", "V4", &v4_rust_files)?
+            };
+            match (v3_checked, v4_checked || crates_checked) {
+                (true, true) => "affected V3 and V4 Rust compile checked",
+                (true, false) => "affected V3 Rust compile checked",
+                (false, true) => "affected V4 Rust compile checked",
+                (false, false) => "no surviving Cargo package affected",
+            }
         };
-        let v4_checked = if v4_rust_files.is_empty() {
-            false
-        } else {
-            check_cargo_packages("v4/Cargo.toml", "V4", &v4_rust_files)?
-        };
-        match (v3_checked, v4_checked) {
-            (true, true) => "affected V3 and V4 Rust compile checked",
-            (true, false) => "affected V3 Rust compile checked",
-            (false, true) => "affected V4 Rust compile checked",
-            (false, false) => "no surviving Cargo package affected",
-        }
-    };
     let checked = entries.iter().filter(|e| !e.deleted).count();
     println!("[verify:fast] PASS checked {checked} file version(s); [verify:ci] SKIPPED_FOR_REPAIR (not run); {evidence}");
     Ok(())
@@ -238,6 +247,29 @@ fn cargo() -> Command {
         cargo.env("CARGO_NET_OFFLINE", "true");
     }
     cargo
+}
+
+fn check_v4_shared_crates(files: &[&Entry]) -> Result<bool> {
+    if !files.iter().any(|entry| !entry.deleted) {
+        return Ok(false);
+    }
+    let status = cargo()
+        .args([
+            "check",
+            "--locked",
+            "--manifest-path",
+            "v4/Cargo.toml",
+            "--workspace",
+        ])
+        .status()
+        .map_err(|e| format!("affected shared crate cargo check failed: {e}"))?;
+    if status.success() {
+        Ok(true)
+    } else {
+        Err(format!(
+            "affected shared crate cargo check failed (v4 workspace): {status}"
+        ))
+    }
 }
 
 fn check_cargo_packages(manifest_path: &str, label: &str, files: &[&Entry]) -> Result<bool> {

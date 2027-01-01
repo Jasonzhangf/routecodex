@@ -14,7 +14,7 @@ members = [
 resolver = "2"
 
 [patch."https://github.com/Jasonzhangf/routecodex.git"]
-appsdk-table-engine = { path = "../v3/crates/routecodex-v3-fsm" }
+appsdk-table-engine = { path = "../crates/appsdk-table-engine" }
 
 [workspace.package]
 edition = "2021"
