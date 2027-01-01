@@ -26,7 +26,7 @@ const cases = [
   ['architecture skill loses reverse rebuild ban', '.agents/skills/rcc-v3-architecture/SKILL.md', 'payload 不得重建控制状态', 'payload 可以重建控制状态'],
   ['architecture skill runs code review before functional verification', '.agents/skills/rcc-v3-architecture/SKILL.md', '功能验证 -> live 闭环 -> code review（code review 最后执行）', 'code review -> verify -> live 闭环（先 review）'],
   ['dev skill loses module forbidden paths review', '.agents/skills/rcc-dev-skills/SKILL.md', 'allowed/forbidden paths', 'owned paths'],
-  ['root V3 architecture dispatcher bypasses V3 ownership', 'package.json', '"verify:v3-architecture-ci": "npm --prefix v3 run verify:v3-architecture-ci"', '"verify:v3-architecture-ci": "node scripts/architecture/verify-v3-architecture-ci.mjs"'],
+  ['root empirical verification bypasses V4 verifier', 'package.json', '"verify:empirical": "bash v4/.agents/skills/verify-routecodex-v4/scripts/verify-v4.sh all"', '"verify:empirical": "echo skip-empirical"'],
 ];
 
 const failures = [];

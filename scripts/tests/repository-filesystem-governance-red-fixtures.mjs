@@ -20,6 +20,7 @@ const cases = [
   ['active V2 source directory', 'src/v2/README.md', 'active V2 directory must be archived'],
   ['active V2 test directory', 'tests/v2/README.md', 'active V2 directory must be archived'],
   ['retired archive root', 'deprecated/v1/README.md', 'retired archive root must not exist: deprecated'],
+  ['retired V3 workspace', 'v3/Cargo.toml', 'retired V3 workspace must not exist: v3'],
   [
     'retired V2 active resource binding',
     'docs/architecture/resource-operation-map.yml',
@@ -66,7 +67,7 @@ function installModuleRegistry(root) {
   const registryPath = 'docs/architecture/repository-filesystem-module-registry.yml';
   fs.mkdirSync(path.dirname(path.join(root, registryPath)), { recursive: true });
   fs.copyFileSync(path.join(repoRoot, registryPath), path.join(root, registryPath));
-  const fixturePath = 'v3/fixtures/config.p2.toml';
+  const fixturePath = 'v4/.appsdk/project.json';
   fs.mkdirSync(path.dirname(path.join(root, fixturePath)), { recursive: true });
   fs.copyFileSync(path.join(repoRoot, fixturePath), path.join(root, fixturePath));
   run(root, ['add', '-f', registryPath, fixturePath]);

@@ -20,8 +20,6 @@ configsamples/
 tests/fixtures/
 tests/**/fixtures/
 **/fixtures/
-!v3/fixtures/
-!v3/fixtures/**
 scripts/tools-dev/responses-debug-client/logs/
 logs/
 tmp/
@@ -65,7 +63,6 @@ scripts/demo-*.mjs
 # Local memsearch notes
 memory/
 !.appsdk/contracts/memory/
-!v3/.appsdk/contracts/memory/
 !v4/.appsdk/contracts/memory/
 
 # Local development files
@@ -109,24 +106,19 @@ botpy.log
 .mempalace/
 # Rust build artifacts (cargo target/)
 target/
-v3/build-control/
-v3/generated/
-v3/dist/
-v3/artifacts/
+v4/target
+v4/build-control
+v4/.appsdk-control
+v4/artifacts/release
 # Custom cargo target dirs and side-band rustc artifacts (e.g. .target-rcc-*, .target-*)
 .shared-*/.target-*/
 **/.target-*/
 # Local git worktrees used for scratch/experiment branches
 .worktrees/
-# V3 generated architecture admission/build contract surfaces
-v3/build-contracts
-v3/build-control
 
 # Retired root runtime build metadata
 /src/build-info.ts
 
-# AppSDK preparation records belong at the workspace root
-/v3/.appsdk-prepare.json
 # E2E / stress test scratch artifacts (random-size files, never source-of-truth)
 *.bin
 zterm-e2e-download-*.bin
