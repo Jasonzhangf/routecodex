@@ -48,15 +48,33 @@ impl std::error::Error for ConfigError {}
 #[derive(Debug, Clone)]
 pub struct ConfigRawSource {
     raw_toml: String,
+    external_providers: Vec<(String, String)>,
 }
 
 impl ConfigRawSource {
     pub fn new(raw_toml: String) -> Self {
-        Self { raw_toml }
+        Self {
+            raw_toml,
+            external_providers: Vec::new(),
+        }
+    }
+
+    pub fn with_external_providers(
+        raw_toml: String,
+        external_providers: Vec<(String, String)>,
+    ) -> Self {
+        Self {
+            raw_toml,
+            external_providers,
+        }
     }
 
     pub(crate) fn raw_toml(&self) -> &str {
         &self.raw_toml
+    }
+
+    pub(crate) fn external_providers(&self) -> &[(String, String)] {
+        &self.external_providers
     }
 }
 

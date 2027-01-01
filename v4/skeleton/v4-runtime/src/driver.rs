@@ -28,11 +28,17 @@ use v4_protocol::{
     DEFAULT_PROTOCOL_PROJECT_POLICY, DEFAULT_PROTOCOL_SETTLE_POLICY,
 };
 use v4_router::{
-    v4_router_select_circuit, CandidateSpec, HealthStore, ProviderHealthEvent, ProviderHealthState,
-    RouteSelectInput, RouteSelectOutcome, DEFAULT_ROUTER_SELECT_POLICY,
+    v4_router_select_circuit, HealthStore, ProviderHealthEvent, RouteSelectInput,
+    RouteSelectOutcome, DEFAULT_ROUTER_SELECT_POLICY,
 };
 use v4_transport::{
     execute_attempt, resolve_static_credential, ProviderAttemptOutcome, ProviderWireRequest,
+};
+
+use crate::candidate_plan::{
+    classify_route, expand_all_tiers, extract_session_key, find_interface_override,
+    has_remaining_after, ordered_pool_names, plan_attempt_candidates, resolve_effective_target,
+    success_health_event,
 };
 
 const DEFAULT_TIMEOUT_MS: u64 = 60_000;
@@ -83,53 +89,15 @@ fn step_exec(
         .map_err(|err| format!("EXEC_FSM_INVALID: {err}"))
 }
 
-fn build_candidates(manifest: &ConfigManifest, health: &HealthStore) -> Vec<CandidateSpec> {
-    let Some(server) = manifest.primary_server() else {
-        return Vec::new();
-    };
-    let mut candidates = Vec::new();
-    for tier in server.default_tiers() {
-        for member in tier {
-            let key_alias = manifest
-                .provider(member.provider_id())
-                .and_then(|p| p.auth_entries().first())
-                .map(|entry| entry.alias().to_owned())
-                .unwrap_or_default();
-            candidates.push(CandidateSpec::new(
-                member.provider_id().clone(),
-                member.model().to_owned(),
-                key_alias,
-                health.state(member.provider_id()),
-            ));
-        }
-    }
-    candidates
-}
-
-fn is_eligible_health(state: ProviderHealthState) -> bool {
-    matches!(
-        state,
-        ProviderHealthState::Healthy
-            | ProviderHealthState::Degraded
-            | ProviderHealthState::HalfOpenProbe
-    )
-}
-
-fn has_remaining_after(
-    candidates: &[CandidateSpec],
-    excluded: &[ProviderId],
-    current: &ProviderId,
-) -> bool {
-    candidates.iter().any(|cand| {
-        cand.provider_id != *current
-            && !excluded.contains(&cand.provider_id)
-            && is_eligible_health(cand.health)
-    })
-}
-
 fn resolve_provider_key(provider: &CompiledProvider, alias: &str) -> Result<String, String> {
-    let entry = provider.auth_entries().iter().find(|e| e.alias() == alias)
-        .or_else(|| provider.auth_entries().first())
+    let entries = provider.auth_entries();
+    if entries.is_empty() {
+        return Ok(String::new());
+    }
+    let entry = entries
+        .iter()
+        .find(|e| e.alias() == alias)
+        .or_else(|| entries.first())
         .ok_or_else(|| format!("CRED_NO_ENTRY: provider `{}`", provider.id().as_str()))?;
     resolve_static_credential(
         entry.alias(), entry.env(), entry.api_key(),
@@ -142,8 +110,14 @@ fn apply_recovery_directive(
     excluded: &mut Vec<ProviderId>,
     exclude_provider: Option<ProviderId>,
     health_event: Option<ProviderHealthEvent>,
+    session_key: Option<&str>,
 ) {
     if let Some(pid) = exclude_provider {
+        if let Some(sk) = session_key {
+            if state.health_store.pinned_route(sk).map(|(p, _, _)| p).as_ref() == Some(&pid) {
+                state.health_store.clear_pin(sk);
+            }
+        }
         if let Some(event) = health_event {
             let _ = state.health_store.apply_event(&pid, event);
         }
@@ -170,6 +144,7 @@ fn recover_or_abort(
     excluded: &mut Vec<ProviderId>,
     facts: ErrorSourceFacts,
     detail: Option<&str>,
+    session_key: Option<&str>,
 ) -> Result<SealedState<RequestExecutionState>, DriverOutcome> {
     match adjudicate_error(facts) {
         Ok(ErrorSettlementOutcome::RecoverNextProvider {
@@ -177,7 +152,7 @@ fn recover_or_abort(
             health_event,
             ..
         }) => {
-            apply_recovery_directive(state, excluded, exclude_provider, health_event);
+            apply_recovery_directive(state, excluded, exclude_provider, health_event, session_key);
             step_exec(exec_state, RequestExecutionEvent::Recover)
                 .and_then(|s| step_exec(s, RequestExecutionEvent::RetryRoute))
                 .map_err(|reason| DriverOutcome::TransportAbort { reason })
@@ -193,10 +168,13 @@ fn recover_or_abort(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_outbound_request(
     entry_protocol: WireProtocol,
     target_protocol: WireProtocol,
-    provider_cfg: &CompiledProvider,
+    base_url: &str,
+    compat_profile: Option<&str>,
+    timeout_ms: u64,
     model: &str,
     req_body: &Value,
     api_key: String,
@@ -208,7 +186,7 @@ fn build_outbound_request(
         .map_err(|err| format!("PROJECT_REQUEST_FAILED: {err}"))?;
     let compat_out = v4_compat_apply_circuit()
         .run(&DEFAULT_COMPAT_APPLY_POLICY, CompatApplyInput {
-            profile: provider_cfg.compat_profile().map(str::to_owned), body: projected.body,
+            profile: compat_profile.map(str::to_owned), body: projected.body,
         })
         .map_err(|err| format!("COMPAT_APPLY_FAILED: {err}"))?;
     let mut body = compat_out.body;
@@ -218,8 +196,7 @@ fn build_outbound_request(
         }
     }
     Ok(ProviderWireRequest {
-        base_url: provider_cfg.base_url().to_owned(), path: projected.path, api_key, body,
-        timeout_ms: DEFAULT_TIMEOUT_MS,
+        base_url: base_url.to_owned(), path: projected.path, api_key, body, timeout_ms,
     })
 }
 
@@ -275,39 +252,61 @@ fn prepare_provider_attempt(
     provider_id: &ProviderId,
     key_alias: &str,
     model: &str,
+    iface_override: Option<&str>,
     req_body: &Value,
 ) -> Result<(WireProtocol, ProviderWireRequest), (bool, String)> {
     let Some(provider_cfg) = manifest.provider(provider_id) else {
         return Err((true, "PROVIDER_NOT_FOUND".to_owned()));
     };
-    let target_protocol = WireProtocol::from_label(provider_cfg.protocol().as_str())
-        .map_err(|err| (true, err.to_owned()))?;
+    let (target_protocol, base_url, compat_profile, timeout_ms) =
+        resolve_effective_target(provider_cfg, iface_override, DEFAULT_TIMEOUT_MS)
+            .map_err(|err| (true, err))?;
+    if !provider_cfg.headers().is_empty() {
+        tracing::debug!(
+            provider = %provider_id.as_str(),
+            header_count = provider_cfg.headers().len(),
+            "provider static headers configured (wire injection pending M5)"
+        );
+    }
     let api_key = resolve_provider_key(provider_cfg, key_alias).map_err(|err| (true, err))?;
     let wire_req = build_outbound_request(
-        entry_protocol,
-        target_protocol,
-        provider_cfg,
-        model,
-        req_body,
-        api_key,
+        entry_protocol, target_protocol, &base_url, compat_profile.as_deref(),
+        timeout_ms, model, req_body, api_key,
     )
     .map_err(|err| (false, err))?;
     Ok((target_protocol, wire_req))
 }
 
-/// Handle a proxy request for any supported entry protocol via SESE circuits and FSM transitions.
-pub async fn handle_proxy_request(
+fn exhausted_reason() -> String {
+    match adjudicate_error(ErrorSourceFacts {
+        kind: ErrorSourceKind::UpstreamHttp, status: None,
+        has_remaining_candidate: false, provider_id: None,
+    }) {
+        Ok(ErrorSettlementOutcome::TerminalAbort(term)) => {
+            format!("{}: {}", term.code(), term.message())
+        }
+        Ok(ErrorSettlementOutcome::RecoverNextProvider { reason_code, .. }) => {
+            reason_code.to_owned()
+        }
+        Err(err) => err,
+    }
+}
+
+/// Handle a proxy request with optional inbound session affinity header (`x-session-id`).
+pub async fn handle_proxy_request_with_session(
     state: Arc<AppState>,
     entry_protocol: WireProtocol,
     model_hint: Option<String>,
     req_body: Value,
     force_stream: Option<bool>,
+    header_session_id: Option<String>,
 ) -> DriverOutcome {
     let want_stream = force_stream
         .unwrap_or_else(|| req_body.get("stream").and_then(Value::as_bool).unwrap_or(false));
     let requested_model = model_hint
         .or_else(|| req_body.get("model").and_then(Value::as_str).map(str::to_owned))
         .filter(|m| !m.is_empty());
+    let session_key = extract_session_key(header_session_id.as_deref(), &req_body);
 
     let exec_state = match step_exec(
         SealedState::<RequestExecutionState>::init(),
@@ -321,42 +320,37 @@ pub async fn handle_proxy_request(
         Err(reason) => return DriverOutcome::TransportAbort { reason },
     };
 
+    let classified = match classify_route(&state.manifest, entry_protocol, &req_body) {
+        Ok(out) => out,
+        Err(reason) => return abort_outcome(exec_state, reason),
+    };
+    let ordered_pools = ordered_pool_names(&classified);
+    let rotation_cursor = state.health_store.next_rotation_index(&classified.primary_pool);
     let mut excluded_providers: Vec<ProviderId> = Vec::new();
+
     for _ in 0..MAX_ATTEMPTS {
-        let candidates = build_candidates(&state.manifest, &state.health_store);
+        let tiers = expand_all_tiers(&state.manifest, &state.health_store, &ordered_pools);
+        let pinned = session_key.as_deref().and_then(|sk| state.health_store.pinned_route(sk));
+        let (attempt_candidates, effective_vision) = plan_attempt_candidates(
+            &tiers, &excluded_providers, classified.requires_vision, pinned.as_ref(),
+        );
         let attempt_id = match AttemptId::parse(&format!("att-{}", Uuid::new_v4().simple())) {
             Ok(id) => id,
             Err(err) => return abort_outcome(exec_state, err.to_owned()),
         };
 
-        let select_outcome = match v4_router_select_circuit().run(
-            &DEFAULT_ROUTER_SELECT_POLICY,
-            RouteSelectInput {
-                candidates: candidates.clone(), excluded_providers: excluded_providers.clone(),
-                attempt_id,
-            },
-        ) {
-            Ok(out) => out,
-            Err(err) => return abort_outcome(exec_state, err.to_owned()),
-        };
+        let mut select_input = RouteSelectInput::new(attempt_candidates, excluded_providers.clone(), attempt_id)
+            .with_rotation(rotation_cursor)
+            .with_vision_required(effective_vision);
+        if let Some((pin_pid, _, pin_key)) = pinned {
+            let key_opt = (!pin_key.is_empty()).then_some(pin_key);
+            select_input = select_input.with_affinity(pin_pid, key_opt);
+        }
 
-        let dispatch = match select_outcome {
-            RouteSelectOutcome::Exhausted => {
-                let reason = match adjudicate_error(ErrorSourceFacts {
-                    kind: ErrorSourceKind::UpstreamHttp, status: None,
-                    has_remaining_candidate: false, provider_id: None,
-                }) {
-                    Ok(ErrorSettlementOutcome::TerminalAbort(term)) => {
-                        format!("{}: {}", term.code(), term.message())
-                    }
-                    Ok(ErrorSettlementOutcome::RecoverNextProvider { reason_code, .. }) => {
-                        reason_code.to_owned()
-                    }
-                    Err(err) => err,
-                };
-                return abort_outcome(exec_state, reason);
-            }
-            RouteSelectOutcome::Selected(dispatch) => dispatch,
+        let dispatch = match v4_router_select_circuit().run(&DEFAULT_ROUTER_SELECT_POLICY, select_input) {
+            Ok(RouteSelectOutcome::Selected(dispatch)) => dispatch,
+            Ok(RouteSelectOutcome::Exhausted) => return abort_outcome(exec_state, exhausted_reason()),
+            Err(err) => return abort_outcome(exec_state, err.to_owned()),
         };
 
         exec_state = match step_exec(exec_state, RequestExecutionEvent::Dispatch) {
@@ -365,15 +359,19 @@ pub async fn handle_proxy_request(
         };
 
         let provider_id = dispatch.provider_id.clone();
-        let has_remaining = has_remaining_after(&candidates, &excluded_providers, &provider_id);
+        let has_remaining = has_remaining_after(&tiers, &excluded_providers, &provider_id);
+        let iface_override =
+            find_interface_override(&tiers, &provider_id, &dispatch.key_alias, &dispatch.model);
         let (target_protocol, wire_req) = match prepare_provider_attempt(
             &state.manifest, entry_protocol, &provider_id, &dispatch.key_alias,
-            &dispatch.model, &req_body,
+            &dispatch.model, iface_override, &req_body,
         ) {
             Ok(prepared) => prepared,
             Err((true, detail)) => {
                 let facts = transport_facts(has_remaining, provider_id);
-                exec_state = match recover_or_abort(&state, exec_state, &mut excluded_providers, facts, Some(&detail)) {
+                exec_state = match recover_or_abort(
+                    &state, exec_state, &mut excluded_providers, facts, Some(&detail), session_key.as_deref(),
+                ) {
                     Ok(next) => next,
                     Err(outcome) => return outcome,
                 };
@@ -387,6 +385,11 @@ pub async fn handle_proxy_request(
                 let model = requested_model.as_deref().unwrap_or(dispatch.model.as_str());
                 match settle_buffered_response(entry_protocol, target_protocol, body, want_stream, model) {
                     ResponsePipeOutcome::Deliver(outcome) => {
+                        let ok_ev = success_health_event(state.health_store.state(&provider_id));
+                        let _ = state.health_store.apply_event(&provider_id, ok_ev);
+                        if let Some(sk) = session_key.as_deref() {
+                            state.health_store.pin_route(sk, provider_id, dispatch.model, dispatch.key_alias);
+                        }
                         let _ = step_exec(exec_state, RequestExecutionEvent::Commit)
                             .and_then(|s| step_exec(s, RequestExecutionEvent::Finish));
                         return outcome;
@@ -405,13 +408,26 @@ pub async fn handle_proxy_request(
             ProviderAttemptOutcome::TransportError { .. } => transport_facts(has_remaining, provider_id),
         };
 
-        exec_state = match recover_or_abort(&state, exec_state, &mut excluded_providers, error_facts, None) {
+        exec_state = match recover_or_abort(
+            &state, exec_state, &mut excluded_providers, error_facts, None, session_key.as_deref(),
+        ) {
             Ok(next) => next,
             Err(outcome) => return outcome,
         };
     }
 
     abort_outcome(exec_state, "ERR_MAX_ATTEMPTS_EXCEEDED".to_owned())
+}
+
+/// Handle a proxy request for any supported entry protocol via SESE circuits and FSM transitions.
+pub async fn handle_proxy_request(
+    state: Arc<AppState>,
+    entry_protocol: WireProtocol,
+    model_hint: Option<String>,
+    req_body: Value,
+    force_stream: Option<bool>,
+) -> DriverOutcome {
+    handle_proxy_request_with_session(state, entry_protocol, model_hint, req_body, force_stream, None).await
 }
 
 /// Handle a single `POST /v1/chat/completions` request via [`handle_proxy_request`].

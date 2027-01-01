@@ -54,10 +54,17 @@ fn release_attempt(state: SealedState<ProviderAttemptState>) {
 
 fn build_target_url(base_url: &str, path: &str) -> String {
     let base = base_url.trim_end_matches('/');
-    let suffix = if path.starts_with('/') {
+    let raw_suffix = if path.starts_with('/') {
         path.to_owned()
     } else {
         format!("/{path}")
+    };
+    let suffix = if base.ends_with("/v1") && raw_suffix.starts_with("/v1/") {
+        &raw_suffix[3..]
+    } else if base.ends_with("/v1beta") && raw_suffix.starts_with("/v1beta/") {
+        &raw_suffix[7..]
+    } else {
+        &raw_suffix
     };
     format!("{base}{suffix}")
 }

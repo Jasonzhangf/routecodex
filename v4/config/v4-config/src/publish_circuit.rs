@@ -2,16 +2,22 @@
 //! SESE 4-chip typed circuit publishing a sealed `ConfigManifest` from raw TOML.
 
 use crate::auth_circuit::{validate_provider_auth, V4ConfigAuthColdPolicy};
-use crate::compiled::{compile_provider, compile_server, opt_trimmed};
+use crate::compiled::{classify_default_pool_source, compile_provider, compile_server, opt_trimmed};
 use crate::manifest::{
     ConfigError, ConfigManifest, ConfigParsed, ConfigRawSource, ConfigResourceRegistry,
     ConfigSchemaValidated,
 };
-use crate::schema::{deserialize_raw_toml, RawConfigToml, RawRoutePool, RawServerConfig};
-use crate::tables::parse_entry_protocol;
+use crate::schema::{
+    deserialize_raw_toml, effective_base_url, effective_protocol, extract_provider_meta,
+    merge_external_providers, normalize_auth_entries, resolve_member_ref, RawConfigToml,
+    RawRoutePool, RawServerConfig,
+};
+use crate::tables::{
+    parse_entry_protocol, DefaultPoolSource, SelectionStrategy, DEFAULT_POOL_SYNTH_PLAN,
+};
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::fsm::TransitionRow;
-use pipeline_runtime::operators::{cmp, logic, mux};
+use pipeline_runtime::operators::{cmp, logic, lut, mux};
 use std::collections::BTreeSet;
 use v4_ontology::l0::{l0_fsm_transition, V4L0FsmTransitionPolicy};
 use v4_ontology::sealed::SealedState;
@@ -60,13 +66,17 @@ fn advance_manifest_state(
         .map_err(|code| ConfigError::new("CFG_FSM_TRANSITION_REJECTED", code))
 }
 
-fn validate_default_route_pool(server_name: &str, pool: &RawRoutePool) -> Result<(), ConfigError> {
+fn validate_route_pool_tiers(
+    server_name: &str,
+    pool_name: &str,
+    pool: &RawRoutePool,
+) -> Result<(), ConfigError> {
     mux::select_result(
         logic::not(pool.tiers.is_empty()),
         (),
         ConfigError::new(
             "CFG_ROUTE_EMPTY_TIERS",
-            format!("server `{server_name}` default route pool must declare at least one tier"),
+            format!("server `{server_name}` `{pool_name}` route pool must declare at least one tier"),
         ),
     )?;
     pool.tiers.iter().try_fold((), |(), tier| {
@@ -75,7 +85,7 @@ fn validate_default_route_pool(server_name: &str, pool: &RawRoutePool) -> Result
             (),
             ConfigError::new(
                 "CFG_ROUTE_EMPTY_TIER",
-                format!("server `{server_name}` default route pool contains an empty tier"),
+                format!("server `{server_name}` `{pool_name}` route pool contains an empty tier"),
             ),
         )
     })
@@ -86,24 +96,37 @@ fn validate_provider_block(
     provider_name: &str,
     provider: &crate::schema::RawProviderConfig,
 ) -> Result<(), ConfigError> {
-    parse_entry_protocol(&provider.protocol)?;
+    let protocol_label = effective_protocol(provider).ok_or_else(|| {
+        ConfigError::new(
+            "CFG_UNKNOWN_PROTOCOL",
+            format!("provider `{provider_name}` must declare a protocol"),
+        )
+    })?;
+    parse_entry_protocol(protocol_label)?;
+    provider.interfaces.values().try_fold((), |(), iface| {
+        opt_trimmed(&iface.protocol)
+            .map(|label| parse_entry_protocol(&label).map(|_| ()))
+            .transpose()
+            .map(|_| ())
+    })?;
     mux::select_result(
-        logic::not(provider.base_url.trim().is_empty()),
+        effective_base_url(provider).is_some(),
         (),
         ConfigError::new(
             "CFG_EMPTY_BASE_URL",
             format!("provider `{provider_name}` must declare a non-empty base_url"),
         ),
     )?;
+    let meta = extract_provider_meta(provider);
     mux::select_result(
-        logic::not(provider.models.is_empty()),
+        logic::not(meta.models.is_empty()),
         (),
         ConfigError::new(
             "CFG_EMPTY_MODELS",
             format!("provider `{provider_name}` must declare at least one model"),
         ),
     )?;
-    provider.models.iter().try_fold((), |(), model| {
+    meta.models.iter().try_fold((), |(), model| {
         mux::select_result(
             logic::not(model.trim().is_empty()),
             (),
@@ -113,14 +136,17 @@ fn validate_provider_block(
             ),
         )
     })?;
-    let active_entries: Vec<_> = provider
+    provider
         .auth
-        .entries
-        .iter()
-        .filter(|entry| entry.enabled.unwrap_or(true))
-        .cloned()
-        .collect();
-    validate_provider_auth(policy, provider_name, &provider.auth.auth_type, &active_entries)
+        .as_ref()
+        .map(|auth| {
+            let active_entries: Vec<_> = normalize_auth_entries(auth)
+                .into_iter()
+                .filter(|entry| entry.enabled.unwrap_or(true))
+                .collect();
+            validate_provider_auth(policy, provider_name, &auth.auth_type, &active_entries)
+        })
+        .unwrap_or(Ok(()))
 }
 
 fn validate_server_block(server_name: &str, server: &RawServerConfig) -> Result<(), ConfigError> {
@@ -155,13 +181,36 @@ fn validate_server_block(server_name: &str, server: &RawServerConfig) -> Result<
         .endpoints
         .iter()
         .try_fold((), |(), ep| parse_entry_protocol(ep).map(|_| ()))?;
-    let default_pool = server.routes.get("default").ok_or_else(|| {
+    server.routes.iter().try_fold((), |(), (_pool, cfg)| {
+        cfg.selection
+            .as_ref()
+            .and_then(|sel| opt_trimmed(&sel.strategy))
+            .map(|label| SelectionStrategy::from_label(&label).map(|_| ()))
+            .transpose()
+            .map(|_| ())
+    })?;
+    let source = classify_default_pool_source(&server.routes)?;
+    mux::select_result(
+        cmp::ne(source, DefaultPoolSource::MissingDefault),
+        (),
         ConfigError::new(
             "CFG_MISSING_DEFAULT_ROUTE",
             format!("server `{server_name}` is missing required `default` route pool"),
-        )
-    })?;
-    validate_default_route_pool(server_name, default_pool)
+        ),
+    )?;
+    let (_, plan_keys) = lut::lookup_unique(DEFAULT_POOL_SYNTH_PLAN, |(candidate, _)| {
+        cmp::eq(*candidate, source)
+    })
+    .map_err(|code| ConfigError::new("CFG_DEFAULT_POOL_SYNTH_ERROR", code))?;
+    plan_keys.iter().try_fold((), |(), pool_key| {
+        let pool = server.routes.get(*pool_key).ok_or_else(|| {
+            ConfigError::new(
+                "CFG_MISSING_DEFAULT_ROUTE",
+                format!("server `{server_name}` is missing route pool `{pool_key}`"),
+            )
+        })?;
+        validate_route_pool_tiers(server_name, pool_key, pool)
+    })
 }
 
 fn check_route_references(raw: &RawConfigToml) -> Result<(), ConfigError> {
@@ -172,17 +221,17 @@ fn check_route_references(raw: &RawConfigToml) -> Result<(), ConfigError> {
             .try_fold((), |(), (pool_name, pool)| {
                 pool.tiers.iter().try_fold((), |(), tier| {
                     tier.iter().try_fold((), |(), member| {
+                        let (provider_name, model_name) = resolve_member_ref(member);
                         mux::select_result(
                             logic::and(
-                                raw.providers.contains_key(&member.provider),
-                                logic::not(member.model.trim().is_empty()),
+                                raw.providers.contains_key(&provider_name),
+                                logic::not(model_name.is_empty()),
                             ),
                             (),
                             ConfigError::new(
                                 "CFG_UNKNOWN_ROUTE_PROVIDER",
                                 format!(
-                                    "server `{server_name}` pool `{pool_name}` references unknown provider `{}` or empty model `{}`",
-                                    member.provider, member.model
+                                    "server `{server_name}` pool `{pool_name}` references unknown provider `{provider_name}` or empty model `{model_name}`"
                                 ),
                             ),
                         )?;
@@ -211,7 +260,9 @@ fn parse_config_02(
 ) -> Result<Result<ConfigParsed, ConfigError>, String> {
     let outcome = deserialize_raw_toml(source.raw_toml())
         .map_err(|err| ConfigError::new("CFG_TOML_PARSE_FAILED", err.to_string()))
-        .and_then(|raw| {
+        .and_then(|mut raw| {
+            merge_external_providers(&mut raw, source.external_providers())
+                .map_err(|(_id, code, msg)| ConfigError::new(code, msg))?;
             let initial = SealedState::init();
             advance_manifest_state(policy, initial, ConfigManifestEvent::ParseOk)
                 .map(|state| ConfigParsed::new(raw, state))
@@ -225,12 +276,13 @@ fn validate_config_03(
 ) -> Result<Result<ConfigSchemaValidated, ConfigError>, String> {
     let outcome = parsed.and_then(|stage| {
         let (raw, state) = stage.into_parts();
+        let supported_version = logic::or(cmp::eq(raw.version, 2), cmp::eq(raw.version, 3));
         mux::select_result(
-            cmp::eq(raw.version, 2),
+            supported_version,
             (),
             ConfigError::new(
                 "CFG_UNSUPPORTED_VERSION",
-                format!("expected config version 2, got {}", raw.version),
+                format!("expected config version 2 or 3, got {}", raw.version),
             ),
         )?;
         mux::select_result(
@@ -276,7 +328,12 @@ fn build_config_04(
         let endpoints: Vec<String> = raw
             .servers
             .values()
-            .flat_map(|server| server.endpoints.iter().map(|ep| ep.trim().to_string()))
+            .flat_map(|server| {
+                server
+                    .endpoints
+                    .iter()
+                    .filter_map(|ep| parse_entry_protocol(ep).ok().map(|p| p.as_str().to_string()))
+            })
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();

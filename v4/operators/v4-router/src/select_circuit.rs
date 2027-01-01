@@ -1,6 +1,7 @@
 // @chip:circuit-pure
-//! SESE 2-chip typed circuit selecting an eligible provider target and minting
-//! a linear `DispatchAuth` capability token from a leased `ActiveKeySlot`.
+//! SESE 2-chip typed circuit selecting an eligible provider target (with vision
+//! gating, session affinity preference, and deterministic round-robin rotation)
+//! and minting a linear `DispatchAuth` capability token from a leased `ActiveKeySlot`.
 
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::flag_lut::{FlagRow, Tagged, ANY, IS, NOT};
@@ -15,13 +16,14 @@ use v4_ontology::states::{
     ACTIVE_KEY_SLOT_TRANSITIONS,
 };
 
-/// One routing candidate paired with its current health snapshot.
+/// One routing candidate paired with its current health snapshot and vision capability.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CandidateSpec {
     pub provider_id: ProviderId,
     pub model: String,
     pub key_alias: String,
     pub health: ProviderHealthState,
+    pub supports_vision: bool,
 }
 
 impl CandidateSpec {
@@ -36,7 +38,13 @@ impl CandidateSpec {
             model,
             key_alias,
             health,
+            supports_vision: true,
         }
+    }
+
+    pub fn with_vision(mut self, supports_vision: bool) -> Self {
+        self.supports_vision = supports_vision;
+        self
     }
 }
 
@@ -46,6 +54,44 @@ pub struct RouteSelectInput {
     pub candidates: Vec<CandidateSpec>,
     pub excluded_providers: Vec<ProviderId>,
     pub attempt_id: AttemptId,
+    pub preferred_provider: Option<ProviderId>,
+    pub preferred_key_alias: Option<String>,
+    pub rotation_cursor: usize,
+    pub requires_vision: bool,
+}
+
+impl RouteSelectInput {
+    pub fn new(
+        candidates: Vec<CandidateSpec>,
+        excluded_providers: Vec<ProviderId>,
+        attempt_id: AttemptId,
+    ) -> Self {
+        Self {
+            candidates,
+            excluded_providers,
+            attempt_id,
+            preferred_provider: None,
+            preferred_key_alias: None,
+            rotation_cursor: 0,
+            requires_vision: false,
+        }
+    }
+
+    pub fn with_affinity(mut self, provider_id: ProviderId, key_alias: Option<String>) -> Self {
+        self.preferred_provider = Some(provider_id);
+        self.preferred_key_alias = key_alias;
+        self
+    }
+
+    pub fn with_rotation(mut self, cursor: usize) -> Self {
+        self.rotation_cursor = cursor;
+        self
+    }
+
+    pub fn with_vision_required(mut self, requires_vision: bool) -> Self {
+        self.requires_vision = requires_vision;
+        self
+    }
 }
 
 /// Authorized dispatch target carrying a single-use linear `DispatchAuth`.
@@ -133,15 +179,45 @@ fn candidate_eligibility_flags(
     [is_excluded, is_healthy_or_degraded, is_probe]
 }
 
+fn matches_affinity(
+    candidate: &CandidateSpec,
+    preferred_provider: Option<&ProviderId>,
+    preferred_key_alias: Option<&str>,
+) -> bool {
+    preferred_provider.map_or(false, |pp| {
+        let provider_ok = cmp::eq(&candidate.provider_id, pp);
+        let key_ok =
+            preferred_key_alias.map_or(true, |pk| cmp::eq(candidate.key_alias.as_str(), pk));
+        logic::and(provider_ok, key_ok)
+    })
+}
+
+fn pick_preferred_or_rotated(
+    mut eligible: Vec<CandidateSpec>,
+    preferred_provider: Option<&ProviderId>,
+    preferred_key_alias: Option<&str>,
+    rotation_cursor: usize,
+) -> Option<CandidateSpec> {
+    let preferred_idx = eligible.iter().enumerate().fold(None, |acc, (idx, cand)| {
+        let hit = matches_affinity(cand, preferred_provider, preferred_key_alias);
+        acc.or_else(|| mux::gate_opt(hit, idx))
+    });
+    mux::gate_opt(logic::not(eligible.is_empty()), eligible.len()).map(|len| {
+        let idx = mux::mux_opt(preferred_idx, rotation_cursor % len);
+        eligible.swap_remove(idx)
+    })
+}
+
 fn step_filter_eligible_candidate(
     cold: &V4RouterSelectColdPolicy,
     input: RouteSelectInput,
 ) -> Result<(Option<CandidateSpec>, AttemptId), String> {
     let excluded = input.excluded_providers;
-    let selected = input
+    let requires_vision = input.requires_vision;
+    let eligible = input
         .candidates
         .into_iter()
-        .try_fold(None, |acc, candidate| {
+        .try_fold(Vec::new(), |mut acc, candidate| {
             let flags = candidate_eligibility_flags(&candidate, &excluded);
             let verdict = l0_decide_flag_pla(
                 cold,
@@ -150,10 +226,18 @@ fn step_filter_eligible_candidate(
                     payload: candidate,
                 },
             )?;
-            let chosen = acc.or_else(|| mux::gate_opt(verdict.value, verdict.payload));
-            Ok::<_, String>(chosen)
+            let vision_ok = logic::or(logic::not(requires_vision), verdict.payload.supports_vision);
+            let keep = logic::and(verdict.value, vision_ok);
+            acc.extend(mux::gate_opt(keep, verdict.payload));
+            Ok::<_, String>(acc)
         })?;
-    Ok((selected, input.attempt_id))
+    let chosen = pick_preferred_or_rotated(
+        eligible,
+        input.preferred_provider.as_ref(),
+        input.preferred_key_alias.as_deref(),
+        input.rotation_cursor,
+    );
+    Ok((chosen, input.attempt_id))
 }
 
 fn step_lease_and_mint_dispatch(
@@ -179,7 +263,8 @@ fn step_lease_and_mint_dispatch(
     )
 }
 
-/// SESE 2-chip circuit selecting the first eligible candidate and minting `DispatchAuth`.
+/// SESE 2-chip circuit selecting an eligible candidate (affinity-first, otherwise
+/// deterministically rotated) and minting `DispatchAuth`.
 #[appsdk_chip_compiler::compile_chips(typed)]
 pub fn v4_router_select_circuit(
 ) -> impl CompositeChip<V4RouterSelectColdPolicy, RouteSelectInput, RouteSelectOutcome> {

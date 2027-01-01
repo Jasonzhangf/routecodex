@@ -31,7 +31,7 @@ fn strip_matching_quotes(raw: &str) -> &str {
     trimmed
 }
 
-fn parse_secret_file_key(content: &str, target_key: &str) -> Option<String> {
+fn parse_secret_file_key(content: &str, target_key: Option<&str>) -> Option<String> {
     for line in content.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -41,7 +41,11 @@ fn parse_secret_file_key(content: &str, target_key: &str) -> Option<String> {
         let Some((name, value)) = body.split_once('=') else {
             continue;
         };
-        if name.trim() == target_key {
+        let matches = match target_key {
+            Some(key) => name.trim() == key,
+            None => true,
+        };
+        if matches {
             let cleaned = strip_matching_quotes(value);
             if !cleaned.is_empty() {
                 return Some(cleaned.to_owned());
@@ -52,7 +56,8 @@ fn parse_secret_file_key(content: &str, target_key: &str) -> Option<String> {
 }
 
 /// Resolve one static provider credential from literal key, env var, token file,
-/// or `name = value` secret file + key. Fails closed on missing or empty secret.
+/// or `name = value` secret file (with optional key; defaults to first non-empty entry).
+/// Fails closed on missing or empty secret.
 pub fn resolve_static_credential(
     alias: &str,
     env: Option<&str>,
@@ -95,9 +100,7 @@ pub fn resolve_static_credential(
         return Ok(trimmed.to_owned());
     }
 
-    if let (Some(file_raw), Some(key_name)) =
-        (non_empty_trimmed(secret_file), non_empty_trimmed(secret_key))
-    {
+    if let Some(file_raw) = non_empty_trimmed(secret_file) {
         let path = expand_home(file_raw);
         let content = std::fs::read_to_string(&path).map_err(|err| {
             format!(
@@ -105,11 +108,16 @@ pub fn resolve_static_credential(
                 path.display()
             )
         })?;
-        return parse_secret_file_key(&content, key_name).ok_or_else(|| {
-            format!(
+        let key_opt = non_empty_trimmed(secret_key);
+        return parse_secret_file_key(&content, key_opt).ok_or_else(|| match key_opt {
+            Some(key_name) => format!(
                 "CRED_SECRET_KEY_MISSING: alias `{alias}` key `{key_name}` missing or empty in `{}`",
                 path.display()
-            )
+            ),
+            None => format!(
+                "CRED_SECRET_FILE_EMPTY: alias `{alias}` no non-empty entry in `{}`",
+                path.display()
+            ),
         });
     }
 

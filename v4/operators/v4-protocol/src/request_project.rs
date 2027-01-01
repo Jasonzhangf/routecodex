@@ -80,20 +80,15 @@ impl
 
 fn project_direct_body(input: &RequestProjectInput) -> Value {
     let mut body = input.body.clone();
-    let should_fill_model = logic::and(
+    let should_set_model = logic::and(
         cmp::ne(input.target_protocol, WireProtocol::GeminiChat),
         is_non_empty_str(&input.model),
     );
     let _ = body.as_object_mut().map(|obj| {
-        let missing = obj
-            .get("model")
-            .and_then(Value::as_str)
-            .map(|s| s.trim().is_empty())
-            .unwrap_or(true);
         insert_if_present(
             obj,
             "model",
-            mux::gate_opt(logic::and(should_fill_model, missing), json!(input.model)),
+            mux::gate_opt(should_set_model, json!(input.model)),
         );
     });
     body

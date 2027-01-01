@@ -44,19 +44,16 @@ pub struct AuthEntryFacts {
 
 impl AuthEntryFacts {
     pub(crate) fn from_raw(auth_type: &str, entry: &RawAuthEntry) -> Self {
-        let direct_secret = parse_gate::first_non_empty(&[
+        let has_static_secret = parse_gate::first_non_empty(&[
             entry.env.as_deref(),
             entry.api_key.as_deref(),
             entry.token_file.as_deref(),
+            entry.secret_file.as_deref(),
         ])
         .is_some();
-        let pair_secret = logic::and(
-            parse_gate::first_non_empty(&[entry.secret_file.as_deref()]).is_some(),
-            parse_gate::first_non_empty(&[entry.secret_key.as_deref()]).is_some(),
-        );
         Self {
             is_oauth_type: identity::key_eq(auth_type, "oauth"),
-            has_static_secret: logic::or(direct_secret, pair_secret),
+            has_static_secret,
             has_alias: logic::not(entry.alias.trim().is_empty()),
         }
     }

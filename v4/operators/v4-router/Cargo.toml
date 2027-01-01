@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 appsdk-chip-compiler.workspace = true
 pipeline_runtime.workspace = true
+serde_json.workspace = true
 v4-ontology = { path = "../v4-ontology" }
 
 [lints]
