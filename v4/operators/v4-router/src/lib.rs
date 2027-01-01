@@ -192,6 +192,26 @@ mod tests {
     }
 
     #[test]
+    fn health_store_escalates_cooldown_and_recools_from_half_open_probe() {
+        let store = HealthStore::with_cooldown_ms(15);
+        let p = pid("p-escalate");
+        assert_eq!(store.apply_failure_cooldown(&p, 0), Ok((ProviderHealthState::CoolingDown, 30_000)));
+        assert!(store.cooldown_remaining_ms(&p) > 0);
+        assert_eq!(store.apply_failure_cooldown(&p, 0), Ok((ProviderHealthState::CoolingDown, 60_000)));
+        assert_eq!(store.apply_failure_cooldown(&p, 1_800_000), Ok((ProviderHealthState::CoolingDown, 1_800_000)));
+
+        // Force HalfOpenProbe via direct apply_event then verify TripCooldown works too.
+        let p2 = pid("p-probe-recool");
+        assert_eq!(store.apply_event(&p2, ProviderHealthEvent::TripCooldown), Ok(ProviderHealthState::CoolingDown));
+        std::thread::sleep(Duration::from_millis(25));
+        assert_eq!(store.state(&p2), ProviderHealthState::HalfOpenProbe);
+        assert_eq!(store.apply_failure_cooldown(&p2, 60_000), Ok((ProviderHealthState::CoolingDown, 60_000)));
+        assert_eq!(store.state(&p2), ProviderHealthState::CoolingDown);
+        assert_eq!(store.apply_event(&p2, ProviderHealthEvent::Disable), Ok(ProviderHealthState::Disabled));
+        assert!(store.apply_failure_cooldown(&p2, 60_000).is_err());
+    }
+
+    #[test]
     fn key_cooldown_isolates_siblings_and_expires_cleanly() {
         let store = HealthStore::new();
         let p = pid("p-multi-key");
@@ -438,7 +458,7 @@ mod tests {
                 wait_attempt: 5,
                 backoff_ladder_ms: vec![15_000, 35_000],
             }),
-            ConcurrencyAdmitOutcome::WaitBackoff { wait_ms: 10_000 }
+            ConcurrencyAdmitOutcome::WaitBackoff { wait_ms: 35_000 }
         );
         assert_eq!(
             run(ConcurrencyAdmitInput {
@@ -450,7 +470,7 @@ mod tests {
                 wait_attempt: 2,
                 backoff_ladder_ms: vec![15_000],
             }),
-            ConcurrencyAdmitOutcome::RejectBusyFailover
+            ConcurrencyAdmitOutcome::WaitBackoff { wait_ms: 15_000 }
         );
         assert_eq!(
             run(ConcurrencyAdmitInput {
@@ -458,6 +478,18 @@ mod tests {
                 active_in_flight: 4,
                 wait_until_slot: false,
                 elapsed_wait_ms: 0,
+                acquire_timeout_ms: 60_000,
+                wait_attempt: 0,
+                backoff_ladder_ms: vec![250],
+            }),
+            ConcurrencyAdmitOutcome::WaitBackoff { wait_ms: 250 }
+        );
+        assert_eq!(
+            run(ConcurrencyAdmitInput {
+                max_in_flight: Some(4),
+                active_in_flight: 4,
+                wait_until_slot: false,
+                elapsed_wait_ms: 60_000,
                 acquire_timeout_ms: 60_000,
                 wait_attempt: 0,
                 backoff_ladder_ms: vec![15_000],
@@ -540,7 +572,7 @@ mod tests {
             }),
             TurnWindowOutcome {
                 decision: TurnWindowDecision::AllowActiveWindow,
-                active_members: vec!["k3".into(), "k1".into()],
+                active_members: vec!["k2".into(), "k3".into()],
             }
         );
         assert_eq!(
@@ -554,9 +586,41 @@ mod tests {
             }),
             TurnWindowOutcome {
                 decision: TurnWindowDecision::AllowActiveWindow,
-                active_members: vec!["k2".into(), "k3".into()],
+                active_members: vec!["k3".into(), "k1".into()],
             }
         );
+
+        let members_27: Vec<String> = (0..27).map(|i| format!("xc{i}")).collect();
+        let w0 = run(TurnWindowInput {
+            estimated_turns: 0,
+            turn_limit: None,
+            rotation_members: members_27.clone(),
+            period_ms: 14_400_000,
+            active_size: 10,
+            now_ms: 0,
+        });
+        let w1 = run(TurnWindowInput {
+            estimated_turns: 0,
+            turn_limit: None,
+            rotation_members: members_27.clone(),
+            period_ms: 14_400_000,
+            active_size: 10,
+            now_ms: 14_400_000,
+        });
+        let w2 = run(TurnWindowInput {
+            estimated_turns: 0,
+            turn_limit: None,
+            rotation_members: members_27,
+            period_ms: 14_400_000,
+            active_size: 10,
+            now_ms: 28_800_000,
+        });
+        assert_eq!(w0.active_members[0], "xc0");
+        assert_eq!(w0.active_members.len(), 10);
+        assert_eq!(w1.active_members[0], "xc10");
+        assert!(w0.active_members.iter().all(|m| !w1.active_members.contains(m)));
+        assert_eq!(w2.active_members[0], "xc20");
+        assert_eq!(w2.active_members[9], "xc2");
 
         assert_eq!(
             estimate_request_turns(

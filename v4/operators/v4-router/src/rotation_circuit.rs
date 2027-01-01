@@ -152,7 +152,7 @@ fn slice_active_window(input: &TurnWindowInput) -> Vec<String> {
         input.active_size,
         len,
     );
-    let offset = ((input.now_ms / safe_period) as usize) % safe_len;
+    let offset = ((input.now_ms / safe_period) as usize).wrapping_mul(eff_size) % safe_len;
     (0..eff_size)
         .filter_map(|i| input.rotation_members.get((offset + i) % safe_len).cloned())
         .collect()

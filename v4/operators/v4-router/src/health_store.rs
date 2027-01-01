@@ -15,8 +15,9 @@ use v4_ontology::states::{
 };
 
 pub const DEFAULT_COOLDOWN_MS: u64 = 30_000;
+const COOLDOWN_LADDER_MS: &[u64] = &[30_000, 60_000, 180_000, 300_000];
 
-type HealthEntry = (ProviderHealthState, Option<Instant>);
+type HealthEntry = (ProviderHealthState, Option<Instant>, u32);
 type AffinityPin = (ProviderId, String, String);
 type ScopedCooldownKey = (String, String);
 
@@ -94,24 +95,72 @@ impl HealthStore {
             .states
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        let Some((state, since_opt)) = guard.get(provider_id.as_str()).copied() else {
+        let Some((state, until_opt, streak)) = guard.get(provider_id.as_str()).copied() else {
             return ProviderHealthState::Healthy;
         };
         if state == ProviderHealthState::CoolingDown {
-            if let Some(since) = since_opt {
-                if since.elapsed() >= self.cooldown {
+            if let Some(until) = until_opt {
+                if Instant::now() >= until {
                     if let Ok(transition) = fsm::transition_reduce(
                         PROVIDER_HEALTH_TRANSITIONS,
                         ProviderHealthState::CoolingDown,
                         ProviderHealthEvent::ProbeElapsed,
                     ) {
-                        guard.insert(provider_id.as_str().to_owned(), (transition.to, None));
+                        guard.insert(
+                            provider_id.as_str().to_owned(),
+                            (transition.to, None, streak),
+                        );
                         return transition.to;
                     }
                 }
             }
         }
         state
+    }
+
+    pub fn cooldown_remaining_ms(&self, provider_id: &ProviderId) -> u64 {
+        let guard = self
+            .states
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        match guard.get(provider_id.as_str()).copied() {
+            Some((ProviderHealthState::CoolingDown, Some(until), _)) => {
+                until.saturating_duration_since(Instant::now()).as_millis() as u64
+            }
+            _ => 0,
+        }
+    }
+
+    /// Record a failure with escalated cooldown duration floored at `min_cooldown_ms`.
+    /// Works across `Healthy`, `Degraded`, `HalfOpenProbe`, and `CoolingDown`.
+    pub fn apply_failure_cooldown(
+        &self,
+        provider_id: &ProviderId,
+        min_cooldown_ms: u64,
+    ) -> Result<(ProviderHealthState, u64), &'static str> {
+        let mut guard = self
+            .states
+            .lock()
+            .map_err(|_| "HEALTH_STORE_LOCK_POISONED")?;
+        let (current, _until, prev_streak) = guard
+            .get(provider_id.as_str())
+            .copied()
+            .unwrap_or((ProviderHealthState::Healthy, None, 0));
+        let event = if current == ProviderHealthState::HalfOpenProbe {
+            ProviderHealthEvent::ProbeFail
+        } else {
+            ProviderHealthEvent::TripCooldown
+        };
+        let transition = fsm::transition_reduce(PROVIDER_HEALTH_TRANSITIONS, current, event)?;
+        let next_streak = prev_streak.saturating_add(1);
+        let idx = (next_streak.saturating_sub(1) as usize).min(COOLDOWN_LADDER_MS.len() - 1);
+        let dur_ms = COOLDOWN_LADDER_MS[idx].max(min_cooldown_ms);
+        let cooldown_until = Instant::now().checked_add(Duration::from_millis(dur_ms));
+        guard.insert(
+            provider_id.as_str().to_owned(),
+            (transition.to, cooldown_until, next_streak),
+        );
+        Ok((transition.to, dur_ms))
     }
 
     pub fn apply_event(
@@ -123,19 +172,24 @@ impl HealthStore {
             .states
             .lock()
             .map_err(|_| "HEALTH_STORE_LOCK_POISONED")?;
-        let current = guard
+        let (current, _, prev_streak) = guard
             .get(provider_id.as_str())
-            .map(|(state, _)| *state)
-            .unwrap_or(ProviderHealthState::Healthy);
+            .copied()
+            .unwrap_or((ProviderHealthState::Healthy, None, 0));
         let transition = fsm::transition_reduce(PROVIDER_HEALTH_TRANSITIONS, current, event)?;
-        let cooldown_since = if transition.to == ProviderHealthState::CoolingDown {
-            Some(Instant::now())
+        let cooldown_until = if transition.to == ProviderHealthState::CoolingDown {
+            Instant::now().checked_add(self.cooldown)
         } else {
             None
         };
+        let next_streak = if transition.to == ProviderHealthState::Healthy {
+            0
+        } else {
+            prev_streak
+        };
         guard.insert(
             provider_id.as_str().to_owned(),
-            (transition.to, cooldown_since),
+            (transition.to, cooldown_until, next_streak),
         );
         Ok(transition.to)
     }
@@ -147,7 +201,7 @@ impl HealthStore {
             .unwrap_or_else(|poison| poison.into_inner());
         let mut entries: Vec<(String, ProviderHealthState)> = guard
             .iter()
-            .map(|(provider, (state, _))| (provider.clone(), *state))
+            .map(|(provider, (state, _, _))| (provider.clone(), *state))
             .collect();
         entries.sort_by(|(a, _), (b, _)| a.cmp(b));
         entries

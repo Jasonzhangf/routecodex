@@ -57,15 +57,15 @@ pub const CONCURRENCY_ADMIT_PLA: &[FlagRow<AdmitDecision, 4>] = &[
         out: AdmitDecision::AcquireImmediate,
     },
     FlagRow {
-        when: [IS, NOT, IS, NOT],
+        when: [IS, NOT, IS, ANY],
         out: AdmitDecision::WaitBackoff,
     },
     FlagRow {
-        when: [IS, NOT, IS, IS],
-        out: AdmitDecision::RejectBusyFailover,
+        when: [IS, NOT, NOT, NOT],
+        out: AdmitDecision::WaitBackoff,
     },
     FlagRow {
-        when: [IS, NOT, NOT, ANY],
+        when: [IS, NOT, NOT, IS],
         out: AdmitDecision::RejectBusyFailover,
     },
 ];
@@ -146,7 +146,8 @@ fn compute_wait_ms(input: &ConcurrencyAdmitInput) -> u64 {
         DEFAULT_WAIT_BACKOFF_MS,
     );
     let remaining = input.acquire_timeout_ms.saturating_sub(input.elapsed_wait_ms);
-    let capped = mux::mux2(cmp::lt(raw_step, remaining), raw_step, remaining);
+    let bounded_step = mux::mux2(cmp::lt(raw_step, remaining), raw_step, remaining);
+    let capped = mux::mux2(input.wait_until_slot, raw_step, bounded_step);
     mux::mux2(cmp::gt(capped, MIN_WAIT_BACKOFF_MS), capped, MIN_WAIT_BACKOFF_MS)
 }
 

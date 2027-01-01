@@ -286,6 +286,9 @@ mod tests {
         let (h, _) = h.advance(PROVIDER_HEALTH_TRANSITIONS, ProviderHealthEvent::TripCooldown).unwrap();
         let (h, _) = h.advance(PROVIDER_HEALTH_TRANSITIONS, ProviderHealthEvent::ProbeElapsed).unwrap();
         let (h, _) = h.advance(PROVIDER_HEALTH_TRANSITIONS, ProviderHealthEvent::ProbeFail).unwrap();
+        let (h, _) = h.advance(PROVIDER_HEALTH_TRANSITIONS, ProviderHealthEvent::TripCooldown).unwrap();
+        let (h, _) = h.advance(PROVIDER_HEALTH_TRANSITIONS, ProviderHealthEvent::ProbeElapsed).unwrap();
+        let (h, _) = h.advance(PROVIDER_HEALTH_TRANSITIONS, ProviderHealthEvent::TripCooldown).unwrap();
         let (h, _) = h.advance(PROVIDER_HEALTH_TRANSITIONS, ProviderHealthEvent::ProbeElapsed).unwrap();
         let (h, _) = h.advance(PROVIDER_HEALTH_TRANSITIONS, ProviderHealthEvent::ProbeSuccess).unwrap();
         assert_eq!(h.state(), ProviderHealthState::Healthy);
