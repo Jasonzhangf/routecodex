@@ -16,6 +16,7 @@ const SEALED_TYPES: &[&str] = &[
     "ProviderAttempt",
     "ResponseDelivery",
     "ErrorSettlement",
+    "SealedError06Terminal",
     "DispatchAuth",
     "SealedState",
     "SealedId",

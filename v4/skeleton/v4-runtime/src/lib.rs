@@ -3,6 +3,7 @@
 
 pub mod driver;
 pub mod server;
+pub mod ws;
 
 pub use v4_ontology::states::{
     RequestExecutionAction, RequestExecutionEvent, RequestExecutionState, WsSessionAction,

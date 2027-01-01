@@ -56,9 +56,28 @@ pub struct CompiledProvider {
     base_url: String,
     models: Vec<String>,
     auth_entries: Vec<CompiledAuthEntry>,
+    compat_profile: Option<String>,
 }
 
 impl CompiledProvider {
+    pub(crate) fn new(
+        id: ProviderId,
+        protocol: EntryProtocol,
+        base_url: String,
+        models: Vec<String>,
+        auth_entries: Vec<CompiledAuthEntry>,
+        compat_profile: Option<String>,
+    ) -> Self {
+        Self {
+            id,
+            protocol,
+            base_url,
+            models,
+            auth_entries,
+            compat_profile,
+        }
+    }
+
     pub fn id(&self) -> &ProviderId {
         &self.id
     }
@@ -77,6 +96,10 @@ impl CompiledProvider {
 
     pub fn auth_entries(&self) -> &[CompiledAuthEntry] {
         &self.auth_entries
+    }
+
+    pub fn compat_profile(&self) -> Option<&str> {
+        self.compat_profile.as_deref()
     }
 }
 
@@ -143,7 +166,7 @@ impl CompiledServer {
     }
 }
 
-fn opt_trimmed(raw: &Option<String>) -> Option<String> {
+pub(crate) fn opt_trimmed(raw: &Option<String>) -> Option<String> {
     raw.as_deref()
         .map(str::trim)
         .filter(|value| logic::not(value.is_empty()))
@@ -178,6 +201,7 @@ fn compile_route_member(member: &RawRouteMember) -> Result<CompiledRouteMember, 
 pub(crate) fn compile_provider(
     name: &str,
     raw: &RawProviderConfig,
+    compat_profile: Option<String>,
 ) -> Result<CompiledProvider, ConfigError> {
     let id = ProviderId::parse(name)
         .map_err(|code| ConfigError::new("CFG_INVALID_PROVIDER_ID", format!("{code}: `{name}`")))?;
@@ -190,13 +214,14 @@ pub(crate) fn compile_provider(
         .filter(|entry| entry.enabled.unwrap_or(true))
         .map(compile_auth_entry)
         .collect();
-    Ok(CompiledProvider {
+    Ok(CompiledProvider::new(
         id,
         protocol,
-        base_url: raw.base_url.trim().to_string(),
+        raw.base_url.trim().to_string(),
         models,
         auth_entries,
-    })
+        compat_profile,
+    ))
 }
 
 pub(crate) fn compile_server(

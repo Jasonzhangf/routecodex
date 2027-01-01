@@ -2,7 +2,7 @@
 //! SESE 4-chip typed circuit publishing a sealed `ConfigManifest` from raw TOML.
 
 use crate::auth_circuit::{validate_provider_auth, V4ConfigAuthColdPolicy};
-use crate::compiled::{compile_provider, compile_server};
+use crate::compiled::{compile_provider, compile_server, opt_trimmed};
 use crate::manifest::{
     ConfigError, ConfigManifest, ConfigParsed, ConfigRawSource, ConfigResourceRegistry,
     ConfigSchemaValidated,
@@ -266,7 +266,7 @@ fn build_config_04(
         let providers = raw
             .providers
             .iter()
-            .map(|(name, cfg)| compile_provider(name, cfg))
+            .map(|(name, cfg)| compile_provider(name, cfg, opt_trimmed(&cfg.compat_profile)))
             .collect::<Result<Vec<_>, _>>()?;
         let servers = raw
             .servers

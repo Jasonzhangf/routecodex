@@ -4,7 +4,7 @@
 
 ## Sub-features
 
-- `health-endpoint` returns HTTP 200 JSON with `status: "ok"`, `version: "v4-m1"`, and `generation: 1`.
+- `health-endpoint` returns HTTP 200 JSON with `status: "ok"`, `version: "v4-m2"`, and `generation: 1`.
 - `inspect-endpoint` returns HTTP 200 JSON containing all 10 managed ontology objects and a `provider_health` snapshot array.
 
 ## How to get to it (user POV)

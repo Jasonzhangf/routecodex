@@ -90,20 +90,20 @@ endpoints = ["openai-chat", "openai-responses", "anthropic-messages", "gemini-ch
 [servers.main.routes.default]
 tiers = [[{ provider = "p1", model = "m1" }]]
 EOF
-
   sed 's/type = "api_key"/type = "oauth"/' "${SCRATCH_DIR}/valid.toml" > "${SCRATCH_DIR}/oauth.toml"
   sed 's/"gemini-chat"/"unknown-proto"/' "${SCRATCH_DIR}/valid.toml" > "${SCRATCH_DIR}/bad-protocol.toml"
   sed '/\[servers.main.routes.default\]/,$d' "${SCRATCH_DIR}/valid.toml" > "${SCRATCH_DIR}/missing-default.toml"
 }
 
 write_live_config() {
-  local server_port="$1" mock_port="$2" cfg_path="$3"
+  local server_port="$1" mock_port="$2" cfg_path="$3" compat_line="${4:-}"
   cat > "${cfg_path}" <<EOF
 version = 2
 [providers.p1]
 protocol = "openai-chat"
 base_url = "http://127.0.0.1:${mock_port}/p1/v1"
 models = ["m1"]
+${compat_line}
 [providers.p1.auth]
 type = "api_key"
 [[providers.p1.auth.entries]]
@@ -122,7 +122,7 @@ api_key = "sk-mock-p2"
 enabled = true
 bind = "127.0.0.1"
 port = ${server_port}
-endpoints = ["openai-chat"]
+endpoints = ["openai-chat", "openai-responses", "anthropic-messages", "gemini-chat"]
 [servers.main.routes.default]
 tiers = [
   [{ provider = "p1", model = "m1" }],
@@ -137,13 +137,10 @@ run_expect() {
   local rc=0
   HOME="${ISO_HOME}" "$@" > "${EVIDENCE_DIR}/${name}.stdout" 2> "${EVIDENCE_DIR}/${name}.stderr" || rc=$?
   if [[ "${expect_rc}" == "zero" && "${rc}" -ne 0 ]]; then
-    echo "DRIVE_FAIL(${name}): expected 0 got ${rc}" >&2
-    cat "${EVIDENCE_DIR}/${name}.stderr" >&2
-    exit 1
+    echo "DRIVE_FAIL(${name}): expected 0 got ${rc}" >&2; cat "${EVIDENCE_DIR}/${name}.stderr" >&2; exit 1
   fi
   if [[ "${expect_rc}" == "nonzero" && "${rc}" -eq 0 ]]; then
-    echo "DRIVE_FAIL(${name}): expected nonzero got 0" >&2
-    exit 1
+    echo "DRIVE_FAIL(${name}): expected nonzero got 0" >&2; exit 1
   fi
   printf '%s=%s\n' "${name}" "${rc}" >> "${EVIDENCE_DIR}/exit-codes.txt"
 }
@@ -154,8 +151,7 @@ wait_for_tcp() {
     python3 -c 'import socket,sys; s=socket.create_connection((sys.argv[1], int(sys.argv[2])), 0.2); s.close()' "${host}" "${port}" > /dev/null 2>&1 && return 0
     sleep 0.05
   done
-  echo "DRIVE_FAIL: mock upstream did not listen on ${host}:${port}" >&2
-  exit 1
+  echo "DRIVE_FAIL: mock upstream did not listen on ${host}:${port}" >&2; exit 1
 }
 
 wait_for_health() {
@@ -164,13 +160,11 @@ wait_for_health() {
     curl -sf --max-time 1 "${url}" > /dev/null 2>&1 && return 0
     sleep 0.1
   done
-  echo "DRIVE_FAIL: server did not become healthy at ${url}" >&2
-  exit 1
+  echo "DRIVE_FAIL: server did not become healthy at ${url}" >&2; exit 1
 }
 
-post_chat() {
-  local url="$1" body="$2" out_body="$3" out_meta="$4"
-  local rc=0
+post_json() {
+  local url="$1" body="$2" out_body="$3" out_meta="$4" rc=0
   curl -sS --max-time 5 -o "${out_body}" -w '%{http_code}' \
     -H 'Content-Type: application/json' -d "${body}" "${url}" \
     > "${out_meta}" 2> "${out_meta}.stderr" || rc=$?
@@ -187,17 +181,102 @@ start_server() {
   wait_for_health "http://127.0.0.1:${port}/health"
 }
 
+verify_evidence() {
+  python3 - "${EVIDENCE_DIR}" "$1" "${RUN_ID}" <<'PY'
+import json, pathlib, sys
+ev = pathlib.Path(sys.argv[1])
+reqs = [json.loads(line) for line in pathlib.Path(sys.argv[2]).read_text().splitlines() if line.strip()]
+health = json.loads((ev / "health.body").read_text())
+assert health["status"] == "ok" and health["version"] == "v4-m2" and health["generation"] == 1, health
+inspect = json.loads((ev / "inspect.body").read_text())
+assert inspect["object_count"] == 10 and len(inspect["objects"]) == 10 and "provider_health" in inspect, inspect
+
+assert (ev / "chat-json.meta").read_text().startswith("200") and "CHAT_JSON_OK" in (ev / "chat-json.body").read_text()
+sse_chat = (ev / "chat-sse.body").read_text()
+assert (ev / "chat-sse.meta").read_text().startswith("200") and "CHAT_SSE_OK" in sse_chat and "data: [DONE]" in sse_chat
+
+assert (ev / "responses-json.meta").read_text().startswith("200")
+rj = json.loads((ev / "responses-json.body").read_text())
+assert rj.get("object") == "response" and rj.get("status") == "completed" and "RESP_JSON_OK" in json.dumps(rj), rj
+rsse = (ev / "responses-sse.body").read_text()
+assert (ev / "responses-sse.meta").read_text().startswith("200") and "response.completed" in rsse and "RESP_SSE_OK" in rsse, rsse
+
+assert (ev / "messages-json.meta").read_text().startswith("200")
+mj = json.loads((ev / "messages-json.body").read_text())
+assert mj.get("type") == "message" and mj.get("role") == "assistant" and "MSG_JSON_OK" in json.dumps(mj), mj
+msse = (ev / "messages-sse.body").read_text()
+assert (ev / "messages-sse.meta").read_text().startswith("200") and "message_stop" in msse and "MSG_SSE_OK" in msse, msse
+
+assert (ev / "gemini-json.meta").read_text().startswith("200")
+gj = json.loads((ev / "gemini-json.body").read_text())
+assert gj["candidates"][0]["content"]["parts"] and "GEMINI_JSON_OK" in json.dumps(gj), gj
+
+assert (ev / "tool-harvest.meta").read_text().startswith("200")
+th = json.loads((ev / "tool-harvest.body").read_text())
+choice = th["choices"][0]
+assert choice["finish_reason"] == "tool_calls", th
+tcs = choice["message"]["tool_calls"]
+assert tcs and tcs[0]["function"]["name"] == "get_weather", th
+assert json.loads(tcs[0]["function"]["arguments"]).get("city") == "SF", th
+content = choice["message"].get("content") or ""
+assert "<tool_call>" not in content and "<invoke" not in content, th
+
+ws_turns = json.loads((ev / "ws-responses.json").read_text())
+assert len(ws_turns) == 2, ws_turns
+assert ws_turns[0].get("object") == "response" and "WS_TURN1_OK" in json.dumps(ws_turns[0]), ws_turns
+assert ws_turns[1].get("object") == "response" and "WS_TURN2_OK" in json.dumps(ws_turns[1]), ws_turns
+
+assert (ev / "compat-deepseek.meta").read_text().startswith("200")
+c_reqs = [r for r in reqs if "SCENARIO_COMPAT_DEEPSEEK" in r["prompt"]]
+assert c_reqs, "missing compat request in mock log"
+c_body = c_reqs[-1]["body"]
+assert "store" not in c_body and "max_completion_tokens" not in c_body and c_body.get("max_tokens") == 123, c_body
+
+assert (ev / "relay-messages.meta").read_text().startswith("200")
+rm = json.loads((ev / "relay-messages.body").read_text())
+assert rm.get("type") == "message" and "RELAY_MSG_OK" in json.dumps(rm), rm
+r_reqs = [r for r in reqs if "SCENARIO_RELAY_MSG" in r["prompt"]]
+assert r_reqs and r_reqs[-1]["path"].endswith("/chat/completions"), r_reqs
+
+assert (ev / "failover-empty.meta").read_text().startswith("200") and "EMPTY_RECOVERED_BY_P2" in (ev / "failover-empty.body").read_text()
+assert [r["provider"] for r in reqs if "SCENARIO_EMPTY" in r["prompt"]] == ["p1", "p2"]
+assert (ev / "failover-500.meta").read_text().startswith("200") and "FAILOVER_RECOVERED_BY_P2" in (ev / "failover-500.body").read_text()
+assert [r["provider"] for r in reqs if "SCENARIO_500" in r["prompt"]] == ["p1", "p2"]
+
+abort_meta = (ev / "failover-429-abort.meta").read_text().strip()
+abort_body = (ev / "failover-429-abort.body").read_text() if (ev / "failover-429-abort.body").exists() else ""
+assert not abort_meta.startswith("429") and not abort_meta.startswith("200"), abort_meta
+assert "RAW_UPSTREAM_429_SECRET" not in abort_body and "429" not in abort_body, abort_body
+assert [r["provider"] for r in reqs if "SCENARIO_429_ALL" in r["prompt"]] == ["p1", "p2"]
+
+summary = {
+    "run_id": sys.argv[3], "status": "pass",
+    "checks": [
+        "config-valid", "config-oauth-rejected", "config-bad-protocol", "config-missing-default",
+        "ontology-inspect", "server-health", "server-inspect", "chat-json-forwarding",
+        "chat-sse-forwarding", "responses-json", "responses-sse", "messages-json", "messages-sse",
+        "gemini-json", "relay-cross-protocol", "compat-deepseek-console", "tool-harvest-structured",
+        "responses-ws", "failover-empty-200", "failover-500", "failover-429-abort",
+    ],
+    "mock_request_count": len(reqs), "abort_meta": abort_meta,
+}
+(ev / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+PY
+}
+
 drive_http_suite() {
-  local mock_port server_port live_cfg mock_log base
+  local mock_port server_port live_cfg compat_cfg mock_log base
   mock_port="$(pick_free_port)"
   server_port="$(pick_free_port)"
   while [[ "${server_port}" == "${mock_port}" || "${server_port}" == "4444" || "${server_port}" == "7777" ]]; do
     server_port="$(pick_free_port)"
   done
   live_cfg="${SCRATCH_DIR}/live.toml"
+  compat_cfg="${SCRATCH_DIR}/compat.toml"
   mock_log="${EVIDENCE_DIR}/mock-requests.jsonl"
   : > "${mock_log}"
   write_live_config "${server_port}" "${mock_port}" "${live_cfg}"
+  write_live_config "${server_port}" "${mock_port}" "${compat_cfg}" 'compat_profile = "deepseek_console"'
 
   python3 "${SCRIPT_DIR}/mock_upstream.py" "${mock_port}" "${mock_log}" \
     > "${EVIDENCE_DIR}/mock.stdout" 2> "${EVIDENCE_DIR}/mock.stderr" &
@@ -207,84 +286,36 @@ drive_http_suite() {
 
   start_server "${live_cfg}" "${server_port}" "server"
   base="http://127.0.0.1:${server_port}"
-
   curl -sf --max-time 3 "${base}/health" > "${EVIDENCE_DIR}/health.body"
   curl -sf --max-time 3 "${base}/_routecodex/inspect" > "${EVIDENCE_DIR}/inspect.body"
 
-  post_chat "${base}/v1/chat/completions" \
-    '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_JSON"}]}' \
-    "${EVIDENCE_DIR}/chat-json.body" "${EVIDENCE_DIR}/chat-json.meta"
-  post_chat "${base}/v1/chat/completions" \
-    '{"model":"m1","stream":true,"messages":[{"role":"user","content":"SCENARIO_SSE"}]}' \
-    "${EVIDENCE_DIR}/chat-sse.body" "${EVIDENCE_DIR}/chat-sse.meta"
-  post_chat "${base}/v1/chat/completions" \
-    '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_EMPTY"}]}' \
-    "${EVIDENCE_DIR}/failover-empty.body" "${EVIDENCE_DIR}/failover-empty.meta"
-  post_chat "${base}/v1/chat/completions" \
-    '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_500"}]}' \
-    "${EVIDENCE_DIR}/failover-500.body" "${EVIDENCE_DIR}/failover-500.meta"
+  post_json "${base}/v1/chat/completions" '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_JSON"}]}' "${EVIDENCE_DIR}/chat-json.body" "${EVIDENCE_DIR}/chat-json.meta"
+  post_json "${base}/v1/chat/completions" '{"model":"m1","stream":true,"messages":[{"role":"user","content":"SCENARIO_SSE"}]}' "${EVIDENCE_DIR}/chat-sse.body" "${EVIDENCE_DIR}/chat-sse.meta"
+  post_json "${base}/v1/chat/completions" '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_TOOL_HARVEST"}]}' "${EVIDENCE_DIR}/tool-harvest.body" "${EVIDENCE_DIR}/tool-harvest.meta"
+  post_json "${base}/v1/responses" '{"model":"m1","input":"SCENARIO_RESP_JSON"}' "${EVIDENCE_DIR}/responses-json.body" "${EVIDENCE_DIR}/responses-json.meta"
+  post_json "${base}/v1/responses" '{"model":"m1","stream":true,"input":"SCENARIO_RESP_SSE"}' "${EVIDENCE_DIR}/responses-sse.body" "${EVIDENCE_DIR}/responses-sse.meta"
+  post_json "${base}/v1/messages" '{"model":"m1","max_tokens":64,"messages":[{"role":"user","content":"SCENARIO_MSG_JSON"}]}' "${EVIDENCE_DIR}/messages-json.body" "${EVIDENCE_DIR}/messages-json.meta"
+  post_json "${base}/v1/messages" '{"model":"m1","stream":true,"max_tokens":64,"messages":[{"role":"user","content":"SCENARIO_MSG_SSE"}]}' "${EVIDENCE_DIR}/messages-sse.body" "${EVIDENCE_DIR}/messages-sse.meta"
+  post_json "${base}/v1beta/models/m1:generateContent" '{"contents":[{"role":"user","parts":[{"text":"SCENARIO_GEMINI_JSON"}]}]}' "${EVIDENCE_DIR}/gemini-json.body" "${EVIDENCE_DIR}/gemini-json.meta"
 
-  stop_pid "${SERVER_PID}"
-  SERVER_PID=""
+  python3 "${SCRIPT_DIR}/ws_probe.py" "127.0.0.1" "${server_port}" "/v1/responses" \
+    '{"model":"m1","input":"SCENARIO_WS_TURN1"}' '{"model":"m1","input":"SCENARIO_WS_TURN2"}' \
+    > "${EVIDENCE_DIR}/ws-responses.json"
+
+  post_json "${base}/v1/chat/completions" '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_EMPTY"}]}' "${EVIDENCE_DIR}/failover-empty.body" "${EVIDENCE_DIR}/failover-empty.meta"
+  post_json "${base}/v1/chat/completions" '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_500"}]}' "${EVIDENCE_DIR}/failover-500.body" "${EVIDENCE_DIR}/failover-500.meta"
+
+  stop_pid "${SERVER_PID}"; SERVER_PID=""
+  start_server "${compat_cfg}" "${server_port}" "server-compat"
+  post_json "${base}/v1/chat/completions" '{"model":"m1","store":true,"max_completion_tokens":123,"messages":[{"role":"user","content":"SCENARIO_COMPAT_DEEPSEEK"}]}' "${EVIDENCE_DIR}/compat-deepseek.body" "${EVIDENCE_DIR}/compat-deepseek.meta"
+  post_json "${base}/v1/messages" '{"model":"m1","max_tokens":64,"messages":[{"role":"user","content":"SCENARIO_RELAY_MSG"}]}' "${EVIDENCE_DIR}/relay-messages.body" "${EVIDENCE_DIR}/relay-messages.meta"
+
+  stop_pid "${SERVER_PID}"; SERVER_PID=""
   start_server "${live_cfg}" "${server_port}" "server-429"
-  post_chat "${base}/v1/chat/completions" \
-    '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_429_ALL"}]}' \
-    "${EVIDENCE_DIR}/failover-429-abort.body" "${EVIDENCE_DIR}/failover-429-abort.meta"
+  post_json "${base}/v1/chat/completions" '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_429_ALL"}]}' "${EVIDENCE_DIR}/failover-429-abort.body" "${EVIDENCE_DIR}/failover-429-abort.meta"
 
   cleanup_procs
-
-  python3 - "${EVIDENCE_DIR}" "${mock_log}" "${RUN_ID}" <<'PY'
-import json, pathlib, sys
-ev = pathlib.Path(sys.argv[1])
-reqs = [json.loads(line) for line in pathlib.Path(sys.argv[2]).read_text().splitlines() if line.strip()]
-
-health = json.loads((ev / "health.body").read_text())
-assert health["status"] == "ok" and health["version"] == "v4-m1" and health["generation"] == 1, health
-
-inspect = json.loads((ev / "inspect.body").read_text())
-assert inspect["object_count"] == 10 and len(inspect["objects"]) == 10, inspect
-assert "provider_health" in inspect, inspect
-
-assert (ev / "chat-json.meta").read_text().startswith("200"), (ev / "chat-json.meta").read_text()
-assert "CHAT_JSON_OK" in (ev / "chat-json.body").read_text()
-
-assert (ev / "chat-sse.meta").read_text().startswith("200"), (ev / "chat-sse.meta").read_text()
-sse_text = (ev / "chat-sse.body").read_text()
-assert "CHAT_SSE_OK" in sse_text and "data: [DONE]" in sse_text, sse_text
-
-assert (ev / "failover-empty.meta").read_text().startswith("200")
-assert "EMPTY_RECOVERED_BY_P2" in (ev / "failover-empty.body").read_text()
-sempty = [r["provider"] for r in reqs if "SCENARIO_EMPTY" in r["prompt"]]
-assert sempty == ["p1", "p2"], f"SCENARIO_EMPTY order mismatch: {sempty}"
-
-assert (ev / "failover-500.meta").read_text().startswith("200")
-assert "FAILOVER_RECOVERED_BY_P2" in (ev / "failover-500.body").read_text()
-s500 = [r["provider"] for r in reqs if "SCENARIO_500" in r["prompt"]]
-assert s500 == ["p1", "p2"], f"SCENARIO_500 order mismatch: {s500}"
-
-abort_meta = (ev / "failover-429-abort.meta").read_text().strip()
-abort_path = ev / "failover-429-abort.body"
-abort_body = abort_path.read_text() if abort_path.exists() else ""
-assert not abort_meta.startswith("429"), f"leaked HTTP 429: {abort_meta}"
-assert not abort_meta.startswith("200"), f"fake 200 on 429 abort: {abort_meta}"
-assert "RAW_UPSTREAM_429_SECRET" not in abort_body, f"leaked 429 body: {abort_body}"
-assert "429" not in abort_body, f"leaked 429 text: {abort_body}"
-s429 = [r["provider"] for r in reqs if "SCENARIO_429_ALL" in r["prompt"]]
-assert s429 == ["p1", "p2"], f"SCENARIO_429_ALL order mismatch: {s429}"
-
-summary = {
-    "run_id": sys.argv[3],
-    "status": "pass",
-    "checks": [
-        "config-valid", "config-oauth-rejected", "config-bad-protocol", "config-missing-default",
-        "ontology-inspect", "server-health", "server-inspect", "chat-json-forwarding",
-        "chat-sse-forwarding", "failover-empty-200", "failover-500", "failover-429-abort",
-    ],
-    "mock_request_count": len(reqs),
-    "abort_meta": abort_meta,
-}
-(ev / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-PY
+  verify_evidence "${mock_log}"
 }
 
 do_drive() {
@@ -298,19 +329,13 @@ do_drive() {
 
   grep -q '"status": "ok"' "${EVIDENCE_DIR}/config-valid.stdout" || grep -q '"status":"ok"' "${EVIDENCE_DIR}/config-valid.stdout"
   grep -qi 'oauth' "${EVIDENCE_DIR}/config-oauth-rejected.stderr"
-  python3 -c '
-import json, sys
-data = json.load(open(sys.argv[1]))
-assert data["object_count"] == 10 and len(data["objects"]) == 10
-' "${EVIDENCE_DIR}/ontology-inspect.stdout"
-
+  python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["object_count"]==10 and len(d["objects"])==10' "${EVIDENCE_DIR}/ontology-inspect.stdout"
   drive_http_suite
 }
 
 do_cleanup() {
   cleanup_procs
-  rm -rf "${SCRATCH_DIR}"
-  rm -f "${RUN_ID_FILE}"
+  rm -rf "${SCRATCH_DIR}" "${RUN_ID_FILE}"
   test -f "${EVIDENCE_DIR}/summary.json"
   echo "EVIDENCE_SURVIVED=${EVIDENCE_DIR}/summary.json"
 }
@@ -320,14 +345,6 @@ case "${ACTION}" in
   doctor) do_doctor ;;
   drive) do_drive ;;
   cleanup) do_cleanup ;;
-  all)
-    do_launch
-    do_doctor
-    do_drive
-    do_cleanup
-    ;;
-  *)
-    echo "usage: $0 {launch|doctor|drive|cleanup|all}" >&2
-    exit 2
-    ;;
+  all) do_launch; do_doctor; do_drive; do_cleanup ;;
+  *) echo "usage: $0 {launch|doctor|drive|cleanup|all}" >&2; exit 2 ;;
 esac

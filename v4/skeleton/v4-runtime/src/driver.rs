@@ -7,9 +7,10 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use pipeline_runtime::ontology::CompositeChip;
-use serde_json::{json, Value};
+use serde_json::Value;
 use tokio::sync::Notify;
 use uuid::Uuid;
+use v4_compat::{v4_compat_apply_circuit, CompatApplyInput, DEFAULT_COMPAT_APPLY_POLICY};
 use v4_config::{CompiledProvider, ConfigManifest};
 use v4_error::{
     v4_error_adjudicate_circuit, ErrorSettlementOutcome, ErrorSourceFacts, ErrorSourceKind,
@@ -20,8 +21,11 @@ use v4_ontology::states::{
     RequestExecutionEvent, RequestExecutionState, REQUEST_EXECUTION_TRANSITIONS,
 };
 use v4_protocol::{
-    v4_protocol_settle_response_circuit, DeliverySettlementOutcome, RawResponseInput, SseFrame,
-    DEFAULT_PROTOCOL_SETTLE_POLICY,
+    normalize_upstream_response, project_client_response, v4_protocol_harvest_tools_circuit,
+    v4_protocol_project_request_circuit, v4_protocol_settle_response_circuit,
+    DeliverySettlementOutcome, RawResponseInput, RequestProjectInput, SseFrame, ToolHarvestInput,
+    ToolHarvestOutcome, WireProtocol, DEFAULT_PROTOCOL_HARVEST_POLICY,
+    DEFAULT_PROTOCOL_PROJECT_POLICY, DEFAULT_PROTOCOL_SETTLE_POLICY,
 };
 use v4_router::{
     v4_router_select_circuit, CandidateSpec, HealthStore, ProviderHealthEvent, ProviderHealthState,
@@ -51,12 +55,18 @@ impl AppState {
     }
 }
 
-/// Terminal outcome returned by [`handle_chat_completions`] to the HTTP shell.
+/// Terminal outcome returned by [`handle_proxy_request`] to HTTP/WS shells.
 #[derive(Debug)]
 pub enum DriverOutcome {
     Json { status: u16, body: Value },
     Sse(Vec<SseFrame>),
     TransportAbort { reason: String },
+}
+
+enum ResponsePipeOutcome {
+    Deliver(DriverOutcome),
+    Empty502,
+    Fatal(String),
 }
 
 fn step_exec(
@@ -114,19 +124,12 @@ fn has_remaining_after(
 }
 
 fn resolve_provider_key(provider: &CompiledProvider, alias: &str) -> Result<String, String> {
-    let entry = provider
-        .auth_entries()
-        .iter()
-        .find(|e| e.alias() == alias)
+    let entry = provider.auth_entries().iter().find(|e| e.alias() == alias)
         .or_else(|| provider.auth_entries().first())
         .ok_or_else(|| format!("CRED_NO_ENTRY: provider `{}`", provider.id().as_str()))?;
     resolve_static_credential(
-        entry.alias(),
-        entry.env(),
-        entry.api_key(),
-        entry.token_file(),
-        entry.secret_file(),
-        entry.secret_key(),
+        entry.alias(), entry.env(), entry.api_key(),
+        entry.token_file(), entry.secret_file(), entry.secret_key(),
     )
 }
 
@@ -186,31 +189,126 @@ fn recover_or_abort(
     }
 }
 
-fn build_wire_body(req_body: &Value, model: &str) -> Value {
-    let mut body = req_body.clone();
-    if let Some(map) = body.as_object_mut() {
-        map.insert("model".to_owned(), Value::String(model.to_owned()));
-        map.insert("stream".to_owned(), Value::Bool(false));
-    } else {
-        body = json!({ "model": model, "stream": false });
+fn build_outbound_request(
+    entry_protocol: WireProtocol,
+    target_protocol: WireProtocol,
+    provider_cfg: &CompiledProvider,
+    model: &str,
+    req_body: &Value,
+    api_key: String,
+) -> Result<ProviderWireRequest, String> {
+    let projected = v4_protocol_project_request_circuit()
+        .run(&DEFAULT_PROTOCOL_PROJECT_POLICY, RequestProjectInput {
+            entry_protocol, target_protocol, body: req_body.clone(), model: model.to_owned(),
+        })
+        .map_err(|err| format!("PROJECT_REQUEST_FAILED: {err}"))?;
+    let compat_out = v4_compat_apply_circuit()
+        .run(&DEFAULT_COMPAT_APPLY_POLICY, CompatApplyInput {
+            profile: provider_cfg.compat_profile().map(str::to_owned), body: projected.body,
+        })
+        .map_err(|err| format!("COMPAT_APPLY_FAILED: {err}"))?;
+    let mut body = compat_out.body;
+    if target_protocol != WireProtocol::GeminiChat {
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("stream".to_owned(), Value::Bool(false));
+        }
     }
-    body
+    Ok(ProviderWireRequest {
+        base_url: provider_cfg.base_url().to_owned(), path: projected.path, api_key, body,
+        timeout_ms: DEFAULT_TIMEOUT_MS,
+    })
 }
 
-/// Handle a single `POST /v1/chat/completions` request via SESE circuits and FSM transitions.
-pub async fn handle_chat_completions(state: Arc<AppState>, req_body: Value) -> DriverOutcome {
-    let want_stream = req_body
-        .get("stream")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let requested_model = req_body
-        .get("model")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
+fn settle_buffered_response(
+    entry_protocol: WireProtocol,
+    target_protocol: WireProtocol,
+    body: Value,
+    want_stream: bool,
+    model: &str,
+) -> ResponsePipeOutcome {
+    let canonical = normalize_upstream_response(target_protocol, body);
+    let harvested = match v4_protocol_harvest_tools_circuit()
+        .run(&DEFAULT_PROTOCOL_HARVEST_POLICY, ToolHarvestInput { body_json: canonical })
+    {
+        Ok(ToolHarvestOutcome::Clean(v) | ToolHarvestOutcome::Harvested(v)) => v,
+        Ok(ToolHarvestOutcome::MalformedLeakEmpty502 { .. }) => return ResponsePipeOutcome::Empty502,
+        Err(err) => return ResponsePipeOutcome::Fatal(format!("HARVEST_FAILED: {err}")),
+    };
+    let settled = match v4_protocol_settle_response_circuit().run(
+        &DEFAULT_PROTOCOL_SETTLE_POLICY,
+        RawResponseInput { body_json: harvested, want_stream: false, model: model.to_owned() },
+    ) {
+        Ok(DeliverySettlementOutcome::Json(v)) => v,
+        Ok(DeliverySettlementOutcome::Empty502 { .. }) => return ResponsePipeOutcome::Empty502,
+        Ok(DeliverySettlementOutcome::Sse(frames)) => {
+            return ResponsePipeOutcome::Deliver(DriverOutcome::Sse(frames));
+        }
+        Err(err) => return ResponsePipeOutcome::Fatal(format!("SETTLE_FAILED: {err}")),
+    };
+    match project_client_response(entry_protocol, settled, want_stream, model) {
+        DeliverySettlementOutcome::Json(body) => {
+            ResponsePipeOutcome::Deliver(DriverOutcome::Json { status: 200, body })
+        }
+        DeliverySettlementOutcome::Sse(frames) => {
+            ResponsePipeOutcome::Deliver(DriverOutcome::Sse(frames))
+        }
+        DeliverySettlementOutcome::Empty502 { .. } => ResponsePipeOutcome::Empty502,
+    }
+}
 
-    let exec_state = SealedState::<RequestExecutionState>::init();
-    let exec_state = match step_exec(exec_state, RequestExecutionEvent::Normalize) {
+fn transport_facts(has_remaining_candidate: bool, provider_id: ProviderId) -> ErrorSourceFacts {
+    ErrorSourceFacts {
+        kind: ErrorSourceKind::TransportError,
+        status: None,
+        has_remaining_candidate,
+        provider_id: Some(provider_id),
+    }
+}
+
+fn prepare_provider_attempt(
+    manifest: &ConfigManifest,
+    entry_protocol: WireProtocol,
+    provider_id: &ProviderId,
+    key_alias: &str,
+    model: &str,
+    req_body: &Value,
+) -> Result<(WireProtocol, ProviderWireRequest), (bool, String)> {
+    let Some(provider_cfg) = manifest.provider(provider_id) else {
+        return Err((true, "PROVIDER_NOT_FOUND".to_owned()));
+    };
+    let target_protocol = WireProtocol::from_label(provider_cfg.protocol().as_str())
+        .map_err(|err| (true, err.to_owned()))?;
+    let api_key = resolve_provider_key(provider_cfg, key_alias).map_err(|err| (true, err))?;
+    let wire_req = build_outbound_request(
+        entry_protocol,
+        target_protocol,
+        provider_cfg,
+        model,
+        req_body,
+        api_key,
+    )
+    .map_err(|err| (false, err))?;
+    Ok((target_protocol, wire_req))
+}
+
+/// Handle a proxy request for any supported entry protocol via SESE circuits and FSM transitions.
+pub async fn handle_proxy_request(
+    state: Arc<AppState>,
+    entry_protocol: WireProtocol,
+    model_hint: Option<String>,
+    req_body: Value,
+    force_stream: Option<bool>,
+) -> DriverOutcome {
+    let want_stream = force_stream
+        .unwrap_or_else(|| req_body.get("stream").and_then(Value::as_bool).unwrap_or(false));
+    let requested_model = model_hint
+        .or_else(|| req_body.get("model").and_then(Value::as_str).map(str::to_owned))
+        .filter(|m| !m.is_empty());
+
+    let exec_state = match step_exec(
+        SealedState::<RequestExecutionState>::init(),
+        RequestExecutionEvent::Normalize,
+    ) {
         Ok(next) => next,
         Err(reason) => return DriverOutcome::TransportAbort { reason },
     };
@@ -230,8 +328,7 @@ pub async fn handle_chat_completions(state: Arc<AppState>, req_body: Value) -> D
         let select_outcome = match v4_router_select_circuit().run(
             &DEFAULT_ROUTER_SELECT_POLICY,
             RouteSelectInput {
-                candidates: candidates.clone(),
-                excluded_providers: excluded_providers.clone(),
+                candidates: candidates.clone(), excluded_providers: excluded_providers.clone(),
                 attempt_id,
             },
         ) {
@@ -242,10 +339,8 @@ pub async fn handle_chat_completions(state: Arc<AppState>, req_body: Value) -> D
         let dispatch = match select_outcome {
             RouteSelectOutcome::Exhausted => {
                 let reason = match adjudicate_error(ErrorSourceFacts {
-                    kind: ErrorSourceKind::UpstreamHttp,
-                    status: None,
-                    has_remaining_candidate: false,
-                    provider_id: None,
+                    kind: ErrorSourceKind::UpstreamHttp, status: None,
+                    has_remaining_candidate: false, provider_id: None,
                 }) {
                     Ok(ErrorSettlementOutcome::TerminalAbort(term)) => {
                         format!("{}: {}", term.code(), term.message())
@@ -267,114 +362,55 @@ pub async fn handle_chat_completions(state: Arc<AppState>, req_body: Value) -> D
 
         let provider_id = dispatch.provider_id.clone();
         let has_remaining = has_remaining_after(&candidates, &excluded_providers, &provider_id);
-
-        let Some(provider_cfg) = state.manifest.provider(&provider_id) else {
-            let facts = ErrorSourceFacts {
-                kind: ErrorSourceKind::TransportError,
-                status: None,
-                has_remaining_candidate: has_remaining,
-                provider_id: Some(provider_id),
-            };
-            exec_state = match recover_or_abort(&state, exec_state, &mut excluded_providers, facts, None) {
-                Ok(next) => next,
-                Err(outcome) => return outcome,
-            };
-            continue;
-        };
-
-        let api_key = match resolve_provider_key(provider_cfg, &dispatch.key_alias) {
-            Ok(key) => key,
-            Err(err) => {
-                let facts = ErrorSourceFacts {
-                    kind: ErrorSourceKind::TransportError,
-                    status: None,
-                    has_remaining_candidate: has_remaining,
-                    provider_id: Some(provider_id),
-                };
-                exec_state = match recover_or_abort(
-                    &state,
-                    exec_state,
-                    &mut excluded_providers,
-                    facts,
-                    Some(&err),
-                ) {
+        let (target_protocol, wire_req) = match prepare_provider_attempt(
+            &state.manifest, entry_protocol, &provider_id, &dispatch.key_alias,
+            &dispatch.model, &req_body,
+        ) {
+            Ok(prepared) => prepared,
+            Err((true, detail)) => {
+                let facts = transport_facts(has_remaining, provider_id);
+                exec_state = match recover_or_abort(&state, exec_state, &mut excluded_providers, facts, Some(&detail)) {
                     Ok(next) => next,
                     Err(outcome) => return outcome,
                 };
                 continue;
             }
-        };
-
-        let wire_req = ProviderWireRequest {
-            base_url: provider_cfg.base_url().to_owned(),
-            path: "/chat/completions".to_owned(),
-            api_key,
-            body: build_wire_body(&req_body, &dispatch.model),
-            timeout_ms: DEFAULT_TIMEOUT_MS,
+            Err((false, err)) => return abort_outcome(exec_state, err),
         };
 
         let error_facts = match execute_attempt(dispatch.auth, wire_req).await {
             ProviderAttemptOutcome::BufferedSuccess { body, .. } => {
-                let model = if requested_model.is_empty() {
-                    dispatch.model.clone()
-                } else {
-                    requested_model.clone()
-                };
-                match v4_protocol_settle_response_circuit().run(
-                    &DEFAULT_PROTOCOL_SETTLE_POLICY,
-                    RawResponseInput {
-                        body_json: body,
-                        want_stream,
-                        model,
-                    },
-                ) {
-                    Ok(DeliverySettlementOutcome::Json(json_body)) => {
+                let model = requested_model.as_deref().unwrap_or(dispatch.model.as_str());
+                match settle_buffered_response(entry_protocol, target_protocol, body, want_stream, model) {
+                    ResponsePipeOutcome::Deliver(outcome) => {
                         let _ = step_exec(exec_state, RequestExecutionEvent::Commit)
                             .and_then(|s| step_exec(s, RequestExecutionEvent::Finish));
-                        return DriverOutcome::Json {
-                            status: 200,
-                            body: json_body,
-                        };
+                        return outcome;
                     }
-                    Ok(DeliverySettlementOutcome::Sse(frames)) => {
-                        let _ = step_exec(exec_state, RequestExecutionEvent::Commit)
-                            .and_then(|s| step_exec(s, RequestExecutionEvent::Finish));
-                        return DriverOutcome::Sse(frames);
-                    }
-                    Ok(DeliverySettlementOutcome::Empty502 { .. }) => ErrorSourceFacts {
-                        kind: ErrorSourceKind::EmptyResponse502,
-                        status: Some(502),
-                        has_remaining_candidate: has_remaining,
-                        provider_id: Some(provider_id),
+                    ResponsePipeOutcome::Empty502 => ErrorSourceFacts {
+                        kind: ErrorSourceKind::EmptyResponse502, status: Some(502),
+                        has_remaining_candidate: has_remaining, provider_id: Some(provider_id),
                     },
-                    Err(err) => return abort_outcome(exec_state, err.to_owned()),
+                    ResponsePipeOutcome::Fatal(reason) => return abort_outcome(exec_state, reason),
                 }
             }
             ProviderAttemptOutcome::UpstreamHttpError { status, .. } => ErrorSourceFacts {
-                kind: ErrorSourceKind::UpstreamHttp,
-                status: Some(status),
-                has_remaining_candidate: has_remaining,
-                provider_id: Some(provider_id),
+                kind: ErrorSourceKind::UpstreamHttp, status: Some(status),
+                has_remaining_candidate: has_remaining, provider_id: Some(provider_id),
             },
-            ProviderAttemptOutcome::TransportError { .. } => ErrorSourceFacts {
-                kind: ErrorSourceKind::TransportError,
-                status: None,
-                has_remaining_candidate: has_remaining,
-                provider_id: Some(provider_id),
-            },
+            ProviderAttemptOutcome::TransportError { .. } => transport_facts(has_remaining, provider_id),
         };
 
-        exec_state = match recover_or_abort(
-            &state,
-            exec_state,
-            &mut excluded_providers,
-            error_facts,
-            None,
-        ) {
+        exec_state = match recover_or_abort(&state, exec_state, &mut excluded_providers, error_facts, None) {
             Ok(next) => next,
             Err(outcome) => return outcome,
         };
     }
 
     abort_outcome(exec_state, "ERR_MAX_ATTEMPTS_EXCEEDED".to_owned())
+}
+
+/// Handle a single `POST /v1/chat/completions` request via [`handle_proxy_request`].
+pub async fn handle_chat_completions(state: Arc<AppState>, req_body: Value) -> DriverOutcome {
+    handle_proxy_request(state, WireProtocol::OpenAiChat, None, req_body, None).await
 }

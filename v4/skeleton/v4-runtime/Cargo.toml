@@ -12,11 +12,13 @@ path = "src/main.rs"
 [dependencies]
 axum.workspace = true
 clap.workspace = true
+futures-util.workspace = true
 pipeline_runtime.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+v4-compat = { path = "../../operators/v4-compat" }
 v4-config = { path = "../../config/v4-config" }
 v4-error = { path = "../../operators/v4-error" }
 v4-ontology = { path = "../../operators/v4-ontology" }
