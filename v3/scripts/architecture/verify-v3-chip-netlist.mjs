@@ -48,6 +48,7 @@ export function collectSourceFiles(root, includeTests = false) {
     for (const entry of entries) {
       if (entry.isDirectory()) {
         if (SKIP_DIRS.has(entry.name) || entry.name.startsWith('.')) continue;
+        if (dir === root && entry.name === 'v4' && fs.existsSync(path.join(root, 'v3'))) continue;
         walk(path.join(dir, entry.name));
         continue;
       }
