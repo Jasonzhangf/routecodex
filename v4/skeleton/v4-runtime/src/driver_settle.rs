@@ -5,6 +5,7 @@
 use std::time::Instant;
 
 use pipeline_runtime::ontology::CompositeChip;
+use pipeline_runtime::operators::mux;
 use serde_json::Value;
 use v4_compat::restore_compat_response;
 use v4_config::CompiledProvider;
@@ -21,7 +22,7 @@ use v4_protocol::{
     ToolHarvestOutcome, WireProtocol, DEFAULT_CONTINUATION_BIND_POLICY,
     DEFAULT_PROTOCOL_HARVEST_POLICY, DEFAULT_PROTOCOL_SETTLE_POLICY,
 };
-use v4_transport::{extract_usage_from_value, ProviderAttemptOutcome, StreamUsageSummary};
+use v4_transport::{extract_usage_from_value, ProviderAttemptOutcome, StreamSettlement};
 
 use crate::access_log::sanitize_error_hint;
 use crate::candidate_plan::{
@@ -126,7 +127,7 @@ fn spawn_stream_completion_log(
     meta: &PreparedAttemptMeta,
     slot_guard: Option<SlotLeaseGuard>,
     status: u16,
-    usage_rx: tokio::sync::oneshot::Receiver<StreamUsageSummary>,
+    settlement_rx: tokio::sync::oneshot::Receiver<StreamSettlement>,
 ) {
     let (srv_id, srv_port, req_seq, started, entry_protocol) = (
         ctx.state.server.id().as_str().to_owned(), ctx.state.server.port(),
@@ -141,15 +142,20 @@ fn spawn_stream_completion_log(
     );
     tokio::spawn(async move {
         let _slot_guard = slot_guard;
-        let usage = usage_rx.await.unwrap_or_default();
+        let settlement = settlement_rx.await.unwrap_or_default();
+        let hint = settlement
+            .terminal_error
+            .as_deref()
+            .map(sanitize_error_hint);
         log_event(
             &ring,
             &LogRecordSpec {
-                event: "completed", req_seq, server_id: &srv_id, port: srv_port, entry_protocol,
+                event: mux::mux2(hint.is_some(), "failed", "completed"),
+                req_seq, server_id: &srv_id, port: srv_port, entry_protocol,
                 route_pool: &pool, project: project.as_deref(), color_key: color.as_deref(),
                 session_id: session.as_deref(), provider_id: &prov, model: &model, key_alias: &key,
                 stream: true, status, latency_ms: Instant::now().saturating_duration_since(started).as_millis() as u64,
-                usage: Some(&usage), error_hint: None,
+                usage: Some(&settlement.usage), error_hint: hint.as_deref(),
             },
         );
     });
@@ -345,9 +351,9 @@ pub(super) async fn settle_attempt_outcome(
     attempt_res: ProviderAttemptOutcome,
 ) -> AttemptStep {
     let flow = match attempt_res {
-        ProviderAttemptOutcome::StreamingSuccess { status, initial_chunks, rx, usage_rx } => {
+        ProviderAttemptOutcome::StreamingSuccess { status, initial_chunks, rx, settlement_rx } => {
             record_attempt_success(ctx, &meta);
-            spawn_stream_completion_log(ctx, &meta, slot_guard, status, usage_rx);
+            spawn_stream_completion_log(ctx, &meta, slot_guard, status, settlement_rx);
             commit_and_finish_exec(exec_state);
             return AttemptStep::Return(DriverOutcome::StreamingSse { status, initial_chunks, rx });
         }

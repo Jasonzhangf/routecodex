@@ -15,7 +15,7 @@ pub mod stream_usage;
 pub use credentials::{resolve_static_credential, resolve_static_credential_for_provider};
 pub use http_client::{
     execute_attempt, filter_custom_headers, ProviderAttemptOutcome, ProviderWireRequest,
-    StreamUsageSummary, UpstreamAuthScheme,
+    StreamSettlement, StreamUsageSummary, UpstreamAuthScheme,
 };
 pub use sse_fold::fold_sse_to_completion_json;
 pub use stream_client::{

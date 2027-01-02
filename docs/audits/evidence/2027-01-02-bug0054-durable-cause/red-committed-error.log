@@ -1,0 +1,6 @@
+# Pre-fix binary (main 178b7517ce product code, harness with durable-classification assertion)
+$ python3 v4/.agents/skills/verify-routecodex-v4/scripts/verify_sse_failure.py --binary v4/target/debug/rccv4 --mode committed-error --output .../red-committed-error
+Traceback (most recent call last):
+  File ".../verify_sse_failure.py", line 185, in main
+    assert row["event"] == "failed", row
+AssertionError: {'endpoint': '/v1/responses', 'entry_protocol': 'openai-responses', 'event': 'completed', 'key_alias': '', 'latency_ms': 451, 'port': 49694, 'req_seq': 1, 'route_pool': 'default', 'server_id': 'test', 'status': 200, 'stream': True, 'target_model': 'm1', 'target_provider': 'synthetic', 'ts': 1798882628338}

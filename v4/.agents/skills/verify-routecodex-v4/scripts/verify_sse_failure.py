@@ -158,6 +158,7 @@ tiers = [[{{ provider = "synthetic", model = "m1" }}]]
                 process.terminate()
                 process.wait(timeout=10)
         (output / "observations.json").write_text(json.dumps({"client": observations, "upstream_requests": upstream.requests}, indent=2))
+        log_text = (output / "server.log").read_text()
     if args.mode in ("committed-error", "coalesced-error", "native-failure", "mixed-newline"):
         assert len(upstream.requests) == 1, upstream.requests
         [record] = observations
@@ -174,6 +175,16 @@ tiers = [[{{ provider = "synthetic", model = "m1" }}]]
         if args.mode in ("coalesced-error", "mixed-newline"):
             assert '"delta":"preserve-me"' in record["body"], record
             assert record["body"].index('"delta":"preserve-me"') < record["body"].index("event: response.failed"), record
+        terminal_rows = [
+            row for row in (json.loads(line[line.index('{'):]) for line in log_text.splitlines() if line.startswith('{'))
+            if row.get("event") in ("completed", "failed")
+        ]
+        assert len(terminal_rows) == 1, terminal_rows
+        [row] = terminal_rows
+        expected_type = "invalid_request_error" if args.mode == "native-failure" else "rate_limit_error"
+        assert row["event"] == "failed", row
+        assert row["status"] == 200, row
+        assert expected_type in (row.get("error_hint") or ""), row
         print("PASS: committed Responses stream ends normally with response.failed")
         return
     assert all(row.get("transport") == "abort-before-headers" for row in observations), observations

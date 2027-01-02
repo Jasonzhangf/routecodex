@@ -445,10 +445,10 @@ mod tests {
         };
         let outcome = execute_streaming_attempt(auth, req).await;
         match outcome {
-            ProviderAttemptOutcome::StreamingSuccess { rx, usage_rx, .. } => {
+            ProviderAttemptOutcome::StreamingSuccess { rx, settlement_rx, .. } => {
                 let started = std::time::Instant::now();
                 drop(rx);
-                let _ = tokio::time::timeout(std::time::Duration::from_millis(500), usage_rx)
+                let _ = tokio::time::timeout(std::time::Duration::from_millis(500), settlement_rx)
                     .await
                     .expect("background task must exit promptly when client drops rx");
                 assert!(started.elapsed() < std::time::Duration::from_millis(500));
