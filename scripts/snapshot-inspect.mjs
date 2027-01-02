@@ -1,17 +1,13 @@
 #!/usr/bin/env node
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { parseCliFlags } from './lib/cli-flags.mjs';
 
-function parseArgs(argv) {
-  const args = { endpoint: null, rid: null };
-  for (let i = 2; i < argv.length; i++) {
-    const a = argv[i];
-    if ((a === '--endpoint' || a === '-e') && i + 1 < argv.length) { args.endpoint = argv[++i]; continue; }
-    if ((a === '--rid' || a === '-r') && i + 1 < argv.length) { args.rid = argv[++i]; continue; }
-    if (a === '--help' || a === '-h') { args.help = true; }
-  }
-  return args;
-}
+const parseArgs = (argv) => parseCliFlags(
+  argv,
+  { endpoint: null, rid: null },
+  { '--endpoint': 'endpoint', '-e': 'endpoint', '--rid': 'rid', '-r': 'rid' },
+);
 
 function topKeys(obj) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return [];

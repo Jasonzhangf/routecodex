@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
+import { isPidAlive, readProcessCommand } from './lib/process-inspect.mjs';
 
 const quiet = process.argv.includes('--quiet');
 const rccHome = path.join(os.homedir(), '.rcc');
@@ -11,33 +12,6 @@ const legacyRouteCodexHome = path.join(os.homedir(), '.routecodex');
 function log(message) {
   if (!quiet) {
     console.log(`[cleanup:server-pids] ${message}`);
-  }
-}
-
-function isPidAlive(pid) {
-  if (!Number.isFinite(pid) || pid <= 0) {
-    return false;
-  }
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function readProcessCommand(pid) {
-  if (process.platform === 'win32') {
-    return '';
-  }
-  try {
-    const result = spawnSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' });
-    if (result.error || Number(result.status ?? 0) !== 0) {
-      return '';
-    }
-    return String(result.stdout || '').trim().toLowerCase();
-  } catch {
-    return '';
   }
 }
 
@@ -108,7 +82,7 @@ function cleanupPidFile(filePath) {
     return { removed: true, reason: 'pid_not_alive' };
   }
 
-  const command = readProcessCommand(pid);
+  const command = readProcessCommand(pid).toLowerCase();
   if (command && !isTrustedRouteCodexCommand(command)) {
     fs.rmSync(filePath, { force: true });
     return { removed: true, reason: 'pid_not_routecodex' };

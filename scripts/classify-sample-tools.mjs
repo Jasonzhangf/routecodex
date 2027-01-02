@@ -2,6 +2,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { extractSampleRequestId } from './lib/json-sample-walk.mjs';
 
 const suffix = '_req_process_tool_filters_request_pre.json';
 const sampleRoot = process.argv[2] || path.join(os.homedir(), '.routecodex', 'codex-samples');
@@ -164,12 +165,6 @@ async function listCandidateFiles(dir) {
   return out;
 }
 
-function extractRequestKey(filePath) {
-  const base = path.basename(filePath);
-  const match = base.match(/^(req_\d+_[^_]+)/);
-  return match ? match[1] : base;
-}
-
 function ensureSummary(summary, tool) {
   if (!summary.has(tool)) {
     summary.set(tool, {
@@ -203,7 +198,7 @@ async function main() {
   const summary = new Map();
   const processedRequests = new Set();
   for (const filePath of files) {
-    const reqKey = extractRequestKey(filePath);
+    const reqKey = extractSampleRequestId(filePath);
     if (processedRequests.has(reqKey)) {
       continue;
     }

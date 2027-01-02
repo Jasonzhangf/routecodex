@@ -21,3 +21,9 @@ export async function* walkJsonFiles(root) {
     }
   }
 }
+
+export function extractSampleRequestId(filePath) {
+  const base = path.basename(filePath);
+  const match = base.match(/^(req_\d+_[^_]+)/);
+  return match ? match[1] : base;
+}

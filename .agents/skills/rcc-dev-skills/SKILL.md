@@ -44,7 +44,7 @@ description: "RouteCodex V3 开发与排障：按 AppSDK 治理与 feature maps 
 5. 功能/修复使用真实 HTTP、WebSocket、CLI 或公开 consumer 验收，记录稳定测试 ID 与实际命令。受控上游可以使用，但源码字符串检查和未经过公开入口的 mock 不能替代行为证据。Provider 错误与业务响应的回归要求沿[透明代理合同](../../../docs/agent-routing/15-transparent-proxy-contract.md)。
 6. 按映射运行受影响测试和 `npm run verify:v3-architecture-ci`。umbrella 已覆盖的子 gate 不再单跑；未覆盖的必需项仍执行，新输入只使受影响证据失效。修改 AppSDK 治理声明或验证 Skill 时，另运行 `appsdk verify .` 和受影响验证流程。
 7. 运行时变更在本地 gate 通过后沿[运行验收](references/50-rcc-config-ssot.md)完成 build、install、配置检查、正式 restart、各 listener health 和同入口回放；PR CI 可并行，不以其等待阻止候选验收。原失败样本必须覆盖；真实客户端工具须证明完整身份、参数、执行结果及后续配对，200 或 `requires_action` 不算工具成功。
-8. 面向用户的 Feature 或验证路径变化时，更新 [verify-routecodex](../verify-routecodex/SKILL.md) 对应 `features/` 文件，执行隔离 Launch → Doctor → Drive → Evidence → Cleanup，并确认证据跨清理存活；普通文档修改不触发该流程。
+8. 面向用户的 Feature 或验证路径变化时，更新 [verify-routecodex-v4](../../../v4/.agents/skills/verify-routecodex-v4/SKILL.md) 对应 `features/` 文件，执行隔离 Launch → Doctor → Drive → Evidence → Cleanup，并确认证据跨清理存活；普通文档修改不触发该流程。
 9. 交付前按 [DoD 的 D1-D6 维度](../../../docs/agent-routing/05-foundation-contract.md)核对所有适用项，并按[错误与幂等合同](../../../docs/agent-routing/16-error-and-idempotency-contract.md)补齐受影响的错误分类或幂等矩阵；不要用前一层证据推断后一层完成。
 
 ## Defect Lifecycle
