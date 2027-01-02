@@ -50,3 +50,22 @@ Evidence-only c73ea29020 was cherry-picked as `1c93365a9d`; its report now label
 ## Handoff resources
 
 No production process, browser or external session was created. Verification scratch is removed. Retain this candidate worktree, small raw receipt directory and built binary until the parent completes independent review and integration; the parent owns final worktree/build cleanup. Shared main dirty files and sibling worktrees are untouched. Source/test/build/public-loopback evidence is not an install, production replay, review or merge receipt.
+
+
+## Independent review rework — coalesced events and native fidelity (2027-01-02)
+
+Candidate `b8f7bcb291` received REWORK_REQUIRED on two P1 collateral cases. Neither was dismissed.
+
+1. `forward_one_chunk` previously scanned a whole HTTP chunk and replaced all output when a terminal error was found. A second delta coalesced with the error was discarded. Fix: split complete SSE blocks first, forward each earlier block (with translator output when present), and terminalize only the error block. `next_frame_end` selects LF or CRLF block boundaries.
+2. Native `response.failed` was rebuilt through the synthetic failure summary. Fix: `post_commit_terminal_frame` in `stream_observe.rs:372-380` keeps a block containing a native `response.failed` data payload byte-exact; only synthetic error events are projected through `format_explicit_responses_failure`. No new error-type branch was added; the previously suspected nested-type extraction was already correct and is unchanged.
+
+Public fixture `verify_sse_failure.py` now has `coalesced-error` (two deltas in the same chunk followed by `event: error`) and `native-failure` (native `response.failed` carrying `id`, `output`, `usage`, `sequence_number` and `invalid_request_error` with custom code/message). Both were run on `b8f7bcb291`'s built binary before the fix:
+
+- `coalesced-red.log` / `coalesced-red/observations.json`: exit 1; assertion `'"delta":"preserve-me"' in record["body"]` failed because the client only saw the synthetic failure.
+- `native-red.log` / `native-red/observations.json`: exit 1; assertion `payload == NATIVE_FAILURE` failed with the synthetic `server_error/upstream_stream_failed` payload.
+
+After the minimal fix, the rebuilt candidate passed all five public-entry modes (exit 0 each): `rework-coalesced-error.log`, `rework-native-failure.log`, `rework-committed-error.log`, `rework-error.log`, `rework-truncated.log`. The committed-error observation still shows the original delta, intentional upstream keepalive comment, then one synthetic `response.failed` with `rate_limit_error`; normal HTTP close and one upstream request. Coalesced observation shows `preserve-me` before `event: response.failed`. Native observation shows the original native payload byte content (`resp-native`, `msg-native`, `input_tokens: 17`, `invalid_request_error`, `native_code`, `native detail`). No claim of no comment frames is made: the upstream intentionally sends one.
+
+Gates on the reworked tree: workspace lib/bin exit 0; AST gate exit 0 zero violations max 691; `appsdk verify v4` exit 0 clean; `appsdk verify .` exit 0; table standard/audit exit 0; chip-netlist exit 0; payload-control and contract-drift node guards exit 0; public harness `verify-v4.sh all` exit 0. Intermediate gate failure `BLOAT_FILE_LIMIT_EXCEEDED` (stream_client 404 LOC, stream_observe 460, crate 2506) was fixed by compacting the new helpers rather than waiving; final files are 400 and 448 lines and the crate is within budget.
+
+Only wire/transport and the fixture are changed; ledger, install, production restart and live providers are untouched. The same reviewer is asked to recheck PR #1142 before any merge.

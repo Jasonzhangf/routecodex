@@ -1,0 +1,17 @@
+{
+  "client": [
+    {
+      "stream": true,
+      "status": 200,
+      "body": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"probe\"}\n\n: upstream keepalive\n\nevent: response.failed\ndata: {\"response\":{\"error\":{\"code\":\"rate_limit_error\",\"message\":\"upstream response failed\",\"type\":\"rate_limit_error\"},\"status\":\"failed\"},\"type\":\"response.failed\"}\n\n",
+      "elapsed_ms": 431
+    }
+  ],
+  "upstream_requests": [
+    {
+      "input": "probe",
+      "model": "m1",
+      "stream": true
+    }
+  ]
+}

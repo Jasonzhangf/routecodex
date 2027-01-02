@@ -369,6 +369,14 @@ pub(crate) fn format_explicit_responses_failure(body: &str) -> Vec<u8> {
     let (kind, code) = mux::mux2(limited, ("rate_limit_error", "rate_limit_error"), ("server_error", "upstream_stream_failed"));
     format_post_commit_failure(true, kind, code, "upstream response failed")
 }
+/// Keep a native Responses failure event byte-exact; synthesize one otherwise.
+pub(crate) fn post_commit_terminal_frame(block: &[u8], err_msg: &str) -> Vec<u8> {
+    let native = std::str::from_utf8(block).ok().is_some_and(|text| text.lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .filter_map(|data| serde_json::from_str::<Value>(data.trim()).ok())
+        .fold(false, |acc, value| logic::or(acc, cmp::eq(value.get("type").and_then(Value::as_str), Some("response.failed")))));
+    mux::mux2_owned(native, block.to_vec(), format_explicit_responses_failure(err_msg))
+}
 fn format_post_commit_failure(is_responses: bool, kind: &str, code: &str, message: &str) -> Vec<u8> {
     let error = serde_json::json!({ "type": kind, "code": code, "message": message });
     let (event, payload) = mux::mux2_lazy(is_responses, error,
