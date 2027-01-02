@@ -382,19 +382,6 @@ mod tests {
         assert_eq!(completed_args["input"], "direct-patch");
     }
 
-    fn mint_settlement_auth(provider: &str, attempt: &str) -> DispatchAuth {
-        use v4_ontology::sealed::{issue_dispatch_auth, AttemptId, ProviderId, SealedState};
-        use v4_ontology::states::{
-            ActiveKeySlotEvent, ActiveKeySlotState, ACTIVE_KEY_SLOT_TRANSITIONS,
-        };
-        let (slot, _) = SealedState::<ActiveKeySlotState>::init()
-            .advance(ACTIVE_KEY_SLOT_TRANSITIONS, ActiveKeySlotEvent::Lease)
-            .expect("slot leased");
-        let pid = ProviderId::parse(provider).expect("pid");
-        let aid = AttemptId::parse(attempt).expect("aid");
-        issue_dispatch_auth(&slot, pid, aid).expect("auth issued")
-    }
-
     #[tokio::test]
     async fn post_commit_terminal_error_is_carried_into_settlement() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -414,7 +401,7 @@ mod tests {
             auth_scheme: UpstreamAuthScheme::Bearer, body: serde_json::json!({ "model": "m", "stream": true }),
             timeout_ms: 2000, sse_first_frame_timeout_ms: 1000, headers: Vec::new(),
         };
-        match execute_streaming_attempt_with_options(mint_settlement_auth("settle", "att-9"), req, None, true).await {
+        match execute_streaming_attempt_with_options(crate::stream_client_tests::tests::mint_test_dispatch_auth("settle", "att-9"), req, None, true).await {
             ProviderAttemptOutcome::StreamingSuccess { mut rx, settlement_rx, .. } => {
                 while rx.recv().await.is_some() {}
                 let err = settlement_rx.await.expect("settlement").terminal_error.expect("typed cause carried");

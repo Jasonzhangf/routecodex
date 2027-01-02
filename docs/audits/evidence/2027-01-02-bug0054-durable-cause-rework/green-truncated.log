@@ -1,0 +1,2 @@
+PASS: terminal truncated chunk cools provider; next request skips it
+rc=0

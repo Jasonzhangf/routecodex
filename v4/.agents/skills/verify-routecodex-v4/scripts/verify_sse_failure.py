@@ -35,7 +35,7 @@ class Upstream(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Connection", "close")
-        if self.server.mode == "truncated":
+        if self.server.mode in ("truncated", "committed-truncated"):
             self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
         if self.server.mode == "truncated":
@@ -43,10 +43,23 @@ class Upstream(BaseHTTPRequestHandler):
             self.wfile.flush()
             self.close_connection = True
             return
-        if self.server.mode in ("committed-error", "coalesced-error", "native-failure", "mixed-newline"):
+        if self.server.mode == "committed-truncated":
+            delta = b'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"probe"}\n\n'
+            self.wfile.write(b"%x\r\n%s\r\n" % (len(delta), delta))
+            self.wfile.flush()
+            assert self.server.committed.wait(timeout=5), "client did not observe the committed delta"
+            self.wfile.write(b"20\r\ndata: {")
+            self.wfile.flush()
+            self.close_connection = True
+            return
+        if self.server.mode in ("committed-error", "coalesced-error", "native-failure", "mixed-newline", "client-disconnect"):
             self.wfile.write(b'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"probe"}\n\n')
             self.wfile.flush()
             assert self.server.committed.wait(timeout=5), "client did not observe the committed delta"
+            if self.server.mode == "client-disconnect":
+                time.sleep(1.0)
+                self.close_connection = True
+                return
         self.wfile.write(b": upstream keepalive\n\n")
         self.wfile.flush()
         time.sleep(0.4)
@@ -68,7 +81,7 @@ def main():
     parser.add_argument("--binary", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--stream", choices=("true", "false"), default="true")
-    parser.add_argument("--mode", choices=("error", "truncated", "committed-error", "coalesced-error", "native-failure", "mixed-newline"), default="error")
+    parser.add_argument("--mode", choices=("error", "truncated", "committed-error", "coalesced-error", "native-failure", "mixed-newline", "committed-truncated", "client-disconnect"), default="error")
     args = parser.parse_args()
     output = pathlib.Path(args.output).resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -133,11 +146,15 @@ tiers = [[{{ provider = "synthetic", model = "m1" }}]]
                         conn.request("POST", "/v1/responses", json.dumps({"model": "m1", "input": "probe", "stream": streaming}), {"Content-Type": "application/json"})
                         response = conn.getresponse()
                         initial = b""
-                        if args.mode in ("committed-error", "coalesced-error", "native-failure", "mixed-newline"):
+                        if args.mode in ("committed-error", "coalesced-error", "native-failure", "mixed-newline", "committed-truncated", "client-disconnect"):
                             initial = response.readline() + response.readline() + response.readline()
                             assert b"response.output_text.delta" in initial, initial
                             upstream.committed.set()
-                        record.update(status=response.status, body=(initial + response.read()).decode())
+                        if args.mode == "client-disconnect":
+                            record.update(status=response.status, body=initial.decode(), transport="client-closed-after-delta")
+                            response.close()
+                        else:
+                            record.update(status=response.status, body=(initial + response.read()).decode())
                     except http.client.RemoteDisconnected:
                         record["transport"] = "abort-before-headers"
                     finally:
@@ -159,6 +176,23 @@ tiers = [[{{ provider = "synthetic", model = "m1" }}]]
                 process.wait(timeout=10)
         (output / "observations.json").write_text(json.dumps({"client": observations, "upstream_requests": upstream.requests}, indent=2))
         log_text = (output / "server.log").read_text()
+    if args.mode in ("committed-truncated", "client-disconnect"):
+        assert len(upstream.requests) == 1, upstream.requests
+        [record] = observations
+        assert record.get("status") == 200, record
+        assert "response.output_text.delta" in record["body"], record
+        terminal_rows = [
+            row for row in (json.loads(line[line.index('{'):]) for line in log_text.splitlines() if line.startswith('{'))
+            if row.get("event") in ("completed", "failed")
+        ]
+        assert len(terminal_rows) == 1, terminal_rows
+        [row] = terminal_rows
+        assert row["event"] == "failed", row
+        assert row["status"] == 200, row
+        expected = "UPSTREAM_STREAM_READ_ERROR" if args.mode == "committed-truncated" else "CLIENT_DISCONNECT"
+        assert expected in (row.get("error_hint") or ""), row
+        print(f"PASS: committed stream ended by {expected}; lifecycle row records failed status=200")
+        return
     if args.mode in ("committed-error", "coalesced-error", "native-failure", "mixed-newline"):
         assert len(upstream.requests) == 1, upstream.requests
         [record] = observations
