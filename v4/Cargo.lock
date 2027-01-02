@@ -64,7 +64,7 @@ dependencies = [
 
 [[package]]
 name = "appsdk-table-engine"
-version = "0.91.0"
+version = "0.91.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1584,7 +1584,7 @@ dependencies = [
 
 [[package]]
 name = "v4-ast-gate"
-version = "0.91.0"
+version = "0.91.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1596,7 +1596,7 @@ dependencies = [
 
 [[package]]
 name = "v4-compat"
-version = "0.91.0"
+version = "0.91.1"
 dependencies = [
  "appsdk-chip-compiler",
  "pipeline_runtime",
@@ -1606,7 +1606,7 @@ dependencies = [
 
 [[package]]
 name = "v4-config"
-version = "0.91.0"
+version = "0.91.1"
 dependencies = [
  "appsdk-chip-compiler",
  "pipeline_runtime",
@@ -1618,7 +1618,7 @@ dependencies = [
 
 [[package]]
 name = "v4-error"
-version = "0.91.0"
+version = "0.91.1"
 dependencies = [
  "appsdk-chip-compiler",
  "pipeline_runtime",
@@ -1627,7 +1627,7 @@ dependencies = [
 
 [[package]]
 name = "v4-lifecycle"
-version = "0.91.0"
+version = "0.91.1"
 dependencies = [
  "appsdk-chip-compiler",
  "libc",
@@ -1641,7 +1641,7 @@ dependencies = [
 
 [[package]]
 name = "v4-ontology"
-version = "0.91.0"
+version = "0.91.1"
 dependencies = [
  "appsdk-chip-compiler",
  "pipeline_runtime",
@@ -1650,7 +1650,7 @@ dependencies = [
 
 [[package]]
 name = "v4-protocol"
-version = "0.91.0"
+version = "0.91.1"
 dependencies = [
  "appsdk-chip-compiler",
  "pipeline_runtime",
@@ -1660,7 +1660,7 @@ dependencies = [
 
 [[package]]
 name = "v4-router"
-version = "0.91.0"
+version = "0.91.1"
 dependencies = [
  "appsdk-chip-compiler",
  "pipeline_runtime",
@@ -1670,7 +1670,7 @@ dependencies = [
 
 [[package]]
 name = "v4-runtime"
-version = "0.91.0"
+version = "0.91.1"
 dependencies = [
  "axum",
  "clap",
@@ -1693,7 +1693,7 @@ dependencies = [
 
 [[package]]
 name = "v4-transport"
-version = "0.91.0"
+version = "0.91.1"
 dependencies = [
  "futures-util",
  "pipeline_runtime",
