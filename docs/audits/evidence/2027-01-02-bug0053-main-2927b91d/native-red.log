@@ -1,0 +1,8 @@
+Traceback (most recent call last):
+  File "/Volumes/extension/playground/routecodex/bug0053-terminal-20270101/v4/.agents/skills/verify-routecodex-v4/scripts/verify_sse_failure.py", line 192, in <module>
+    main()
+    ~~~~^^
+  File "/Volumes/extension/playground/routecodex/bug0053-terminal-20270101/v4/.agents/skills/verify-routecodex-v4/scripts/verify_sse_failure.py", line 168, in main
+    assert payload == NATIVE_FAILURE, payload
+           ^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: {'response': {'error': {'code': 'upstream_stream_failed', 'message': 'upstream response failed', 'type': 'server_error'}, 'status': 'failed'}, 'type': 'response.failed'}

@@ -1,0 +1,1 @@
+BLOAT_FILE_LIMIT_EXCEEDED: bloat_status=blocked findings=2 warnings=0; [BLOAT_FILE_LIMIT_EXCEEDED] operators/v4-transport/src/stream_client.rs: Shell file has 405 LOC, limit is 400 || [BLOAT_FILE_LIMIT_EXCEEDED] operators/v4-transport/src/stream_client.rs: shell manifest file has 405 LOC, manifest max_loc is 400

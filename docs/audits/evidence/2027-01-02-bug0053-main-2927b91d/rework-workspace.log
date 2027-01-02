@@ -1,0 +1,291 @@
+warning: stripping debug info with `rust-objcopy` failed: signal: 6 (SIGABRT)
+  |
+  = note: dyld[22510]: Library not loaded: @rpath/libLLVM.dylib
+            Referenced from: <0CD2A5EB-71C0-36E9-A5D6-21645D10A1A1> /Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/rust-objcopy
+            Reason: tried: '/Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/fanzhang/lib/libLLVM.dylib' (no such file), '/usr/local/lib/libLLVM.dylib' (no such file), '/usr/lib/libLLVM.dylib' (no such file, not in dyld cache)
+          
+
+warning: `v4-ast-gate` (bin "v4-ast-gate" test) generated 1 warning
+warning: stripping debug info with `rust-objcopy` failed: signal: 6 (SIGABRT)
+  |
+  = note: dyld[21960]: Library not loaded: @rpath/libLLVM.dylib
+            Referenced from: <0CD2A5EB-71C0-36E9-A5D6-21645D10A1A1> /Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/rust-objcopy
+            Reason: tried: '/Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/fanzhang/lib/libLLVM.dylib' (no such file), '/usr/local/lib/libLLVM.dylib' (no such file), '/usr/lib/libLLVM.dylib' (no such file, not in dyld cache)
+          
+
+warning: `v4-ontology` (lib test) generated 1 warning
+warning: stripping debug info with `rust-objcopy` failed: signal: 6 (SIGABRT)
+  |
+  = note: dyld[22018]: Library not loaded: @rpath/libLLVM.dylib
+            Referenced from: <0CD2A5EB-71C0-36E9-A5D6-21645D10A1A1> /Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/rust-objcopy
+            Reason: tried: '/Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/fanzhang/lib/libLLVM.dylib' (no such file), '/usr/local/lib/libLLVM.dylib' (no such file), '/usr/lib/libLLVM.dylib' (no such file, not in dyld cache)
+          
+
+warning: stripping debug info with `rust-objcopy` failed: signal: 6 (SIGABRT)
+  |
+  = note: dyld[21991]: Library not loaded: @rpath/libLLVM.dylib
+            Referenced from: <0CD2A5EB-71C0-36E9-A5D6-21645D10A1A1> /Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/rust-objcopy
+            Reason: tried: '/Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/fanzhang/lib/libLLVM.dylib' (no such file), '/usr/local/lib/libLLVM.dylib' (no such file), '/usr/lib/libLLVM.dylib' (no such file, not in dyld cache)
+          
+
+warning: stripping debug info with `rust-objcopy` failed: signal: 6 (SIGABRT)
+  |
+  = note: dyld[22017]: Library not loaded: @rpath/libLLVM.dylib
+            Referenced from: <0CD2A5EB-71C0-36E9-A5D6-21645D10A1A1> /Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/rust-objcopy
+            Reason: tried: '/Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/fanzhang/lib/libLLVM.dylib' (no such file), '/usr/local/lib/libLLVM.dylib' (no such file), '/usr/lib/libLLVM.dylib' (no such file, not in dyld cache)
+          
+
+warning: stripping debug info with `rust-objcopy` failed: signal: 6 (SIGABRT)
+  |
+  = note: dyld[21982]: Library not loaded: @rpath/libLLVM.dylib
+            Referenced from: <0CD2A5EB-71C0-36E9-A5D6-21645D10A1A1> /Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/rust-objcopy
+            Reason: tried: '/Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/fanzhang/lib/libLLVM.dylib' (no such file), '/usr/local/lib/libLLVM.dylib' (no such file), '/usr/lib/libLLVM.dylib' (no such file, not in dyld cache)
+          
+
+warning: stripping debug info with `rust-objcopy` failed: signal: 6 (SIGABRT)
+  |
+  = note: dyld[21961]: Library not loaded: @rpath/libLLVM.dylib
+            Referenced from: <0CD2A5EB-71C0-36E9-A5D6-21645D10A1A1> /Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/rust-objcopy
+            Reason: tried: '/Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/fanzhang/lib/libLLVM.dylib' (no such file), '/usr/local/lib/libLLVM.dylib' (no such file), '/usr/lib/libLLVM.dylib' (no such file, not in dyld cache)
+          
+
+warning: `v4-config` (lib test) generated 1 warning
+warning: `v4-router` (lib test) generated 1 warning
+warning: `v4-protocol` (lib test) generated 1 warning
+warning: `v4-compat` (lib test) generated 1 warning
+warning: `v4-error` (lib test) generated 1 warning
+   Compiling v4-transport v0.91.0 (/Volumes/extension/playground/routecodex/bug0053-terminal-20270101/v4/operators/v4-transport)
+warning: stripping debug info with `rust-objcopy` failed: signal: 6 (SIGABRT)
+  |
+  = note: dyld[56838]: Library not loaded: @rpath/libLLVM.dylib
+            Referenced from: <0CD2A5EB-71C0-36E9-A5D6-21645D10A1A1> /Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/rust-objcopy
+            Reason: tried: '/Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/fanzhang/lib/libLLVM.dylib' (no such file), '/usr/local/lib/libLLVM.dylib' (no such file), '/usr/lib/libLLVM.dylib' (no such file, not in dyld cache)
+          
+
+warning: `v4-lifecycle` (lib test) generated 1 warning
+   Compiling v4-runtime v0.91.0 (/Volumes/extension/playground/routecodex/bug0053-terminal-20270101/v4/skeleton/v4-runtime)
+warning: stripping debug info with `rust-objcopy` failed: signal: 6 (SIGABRT)
+  |
+  = note: dyld[5128]: Library not loaded: @rpath/libLLVM.dylib
+            Referenced from: <0CD2A5EB-71C0-36E9-A5D6-21645D10A1A1> /Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/rust-objcopy
+            Reason: tried: '/Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/fanzhang/lib/libLLVM.dylib' (no such file), '/usr/local/lib/libLLVM.dylib' (no such file), '/usr/lib/libLLVM.dylib' (no such file, not in dyld cache)
+          
+
+warning: `v4-runtime` (bin "rccv4" test) generated 1 warning
+warning: stripping debug info with `rust-objcopy` failed: signal: 6 (SIGABRT)
+  |
+  = note: dyld[5139]: Library not loaded: @rpath/libLLVM.dylib
+            Referenced from: <0CD2A5EB-71C0-36E9-A5D6-21645D10A1A1> /Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/rust-objcopy
+            Reason: tried: '/Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/fanzhang/lib/libLLVM.dylib' (no such file), '/usr/local/lib/libLLVM.dylib' (no such file), '/usr/lib/libLLVM.dylib' (no such file, not in dyld cache)
+          
+
+warning: `v4-transport` (lib test) generated 1 warning
+warning: stripping debug info with `rust-objcopy` failed: signal: 6 (SIGABRT)
+  |
+  = note: dyld[5211]: Library not loaded: @rpath/libLLVM.dylib
+            Referenced from: <0CD2A5EB-71C0-36E9-A5D6-21645D10A1A1> /Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/rust-objcopy
+            Reason: tried: '/Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/fanzhang/lib/libLLVM.dylib' (no such file), '/usr/local/lib/libLLVM.dylib' (no such file), '/usr/lib/libLLVM.dylib' (no such file, not in dyld cache)
+          
+
+warning: `v4-runtime` (lib test) generated 1 warning
+    Finished `test` profile [unoptimized] target(s) in 1.70s
+     Running unittests src/main.rs (v4/target/debug/build/v4-ast-gate/1997156d41cfaeca/out/v4_ast_gate-1997156d41cfaeca)
+
+running 6 tests
+test zero_branch::tests::flags_missing_circuit_pure_marker ... ok
+test sealed_ontology::tests::allows_private_sealed_state_with_init ... ok
+test sealed_ontology::tests::catches_pub_field_deserialize_default_and_pub_new_on_dispatch_auth ... ok
+test zero_branch::tests::catches_if_match_iter_find_and_ignores_cfg_test ... ok
+test dup_operator::tests::catches_banned_find_rule_and_near_duplicate_bodies ... ok
+test line_limit::tests::flags_file_over_1000_lines_and_skips_cargo_lock_and_target ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (v4/target/debug/build/v4-compat/7caaae67178fb85f/out/v4_compat-7caaae67178fb85f)
+
+running 9 tests
+test compat_tests::tests::rename_preserves_existing_target_and_unescapes_rfc6901 ... ok
+test compat_tests::tests::overriding_compat_rule_table_changes_outbound_wire_json ... ok
+test compat_tests::tests::minimax_and_alias_drop_metadata_and_penalties ... ok
+test compat_tests::tests::deepseek_console_and_alias_drop_store_reasoning_and_rename_tokens ... ok
+test compat_tests::tests::normalize_responses_function_tools_flattens_nested_and_preserves_flat_and_custom ... ok
+test compat_tests::tests::tool_namespace_round_trips_bijectively_without_dots_or_slashes ... ok
+test compat_tests::tests::all_eight_production_profiles_and_aliases_apply_deterministically ... ok
+test compat_tests::tests::strip_foreign_encrypted_content_handles_reasoning_and_agent_message ... ok
+test compat_tests::tests::restore_compat_response_handles_custom_tools_namespaces_and_passthrough ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (v4/target/debug/build/v4-config/f5cb893143981cfd/out/v4_config-f5cb893143981cfd)
+
+running 18 tests
+test dialect_tests::tests::default_pool_synth_circuit_covers_all_combinations ... ok
+test dialect_tests::tests::protocol_aliases_and_selection_strategies_resolve_via_tables ... ok
+test tests::changing_flag_row_changes_auth_verdict ... ok
+test tests::malformed_toml_is_rejected ... ok
+test tests::oauth_auth_type_is_rejected_explicitly ... ok
+test tests::empty_tier_is_rejected ... ok
+test tests::unknown_protocol_is_rejected ... ok
+test tests::missing_default_route_pool_is_rejected ... ok
+test tests::valid_multi_protocol_toml_publishes_manifest ... ok
+test tests::compiled_manifest_getters_and_protocol_as_str ... ok
+test dialect_tests::tests::direct_secret_file_auth_and_oauth_rejection ... ok
+test dialect_tests::tests::server_m6_fields_manifest_lookups_and_upstream_stream_mode ... ok
+test tests::compat_profile_round_trips_trimmed_from_toml ... ok
+test dialect_tests::tests::provider_id_mismatch_is_rejected ... ok
+test tests::concurrency_policy_parses_camel_and_snake_case_and_fails_closed ... ok
+test tests::account_rotation_and_turn_limit_compile_and_fail_closed ... ok
+test dialect_tests::tests::provider_dir_v3_dialect_use_ref_interfaces_vision_and_synth ... ok
+test dialect_tests::tests::external_provider_scoped_secret_key_handle_discovery ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (v4/target/debug/build/v4-error/adc0efe94c5cb7ac/out/v4_error-adc0efe94c5cb7ac)
+
+running 10 tests
+test backoff_policy::tests::backoff_ladders_and_cooldown_escalation_match_v3 ... ok
+test tests::changing_flag_row_changes_settlement_outcome ... ok
+test backoff_policy::tests::classify_upstream_error_handles_all_real_production_cases ... ok
+test tests::http_400_and_422_exhausted_abort_sealed_502 ... ok
+test tests::exhausted_transport_carries_health_but_http_empty_and_invalid_do_not ... ok
+test tests::empty_response_502_recovers_health_neutrally ... ok
+test tests::http_429_without_remaining_candidate_aborts_sealed_without_leaking_429 ... ok
+test tests::http_500_with_next_candidate_recovers_with_cooldown ... ok
+test tests::request_invalid_aborts_with_400_even_with_remaining_candidate ... ok
+test tests::transport_error_and_recoverable_4xx_recover_with_cooldown ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (v4/target/debug/build/v4-lifecycle/228886fa053d2352/out/v4_lifecycle-228886fa053d2352)
+
+running 6 tests
+test supervisor_tests::tests::illegal_supervisor_transition_is_rejected ... ok
+test supervisor_tests::tests::restart_without_healthy_child_keeps_generation ... ok
+test supervisor_tests::tests::listener_endpoint_serialization_and_legacy_default ... ok
+test supervisor_tests::tests::serving_restart_drain_serving_increments_generation ... ok
+test supervisor_tests::tests::supervisor_plan_helpers_map_hosts_labels_pids_ports_and_logs ... ok
+test supervisor_tests::tests::supervisor_state_atomic_roundtrip_and_query_status ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (v4/target/debug/build/v4-ontology/f95aacf6b8fb2e6c/out/v4_ontology-f95aacf6b8fb2e6c)
+
+running 4 tests
+test registry::tests::cyclic_transitions_and_illegal_guards ... ok
+test registry::tests::identifiers_and_dispatch_auth_fail_closed ... ok
+test registry::tests::verify_circuit_fails_closed_on_empty_counts ... ok
+test registry::tests::ontology_load_and_verify_circuit_pass ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (v4/target/debug/build/v4-protocol/407ee6303d1b8280/out/v4_protocol-407ee6303d1b8280)
+
+running 19 tests
+test depth_tests::tests::continuation_bind_circuit_covers_bind_miss_refill_and_stop ... ok
+test request_project::tests::direct_mode_preserves_body_losslessly ... ok
+test tests::wire_protocol_table_roundtrip_and_paths ... ok
+test tests::whitespace_only_200_yields_empty502 ... ok
+test depth_tests::tests::refusal_and_content_filter_remain_deliverable ... ok
+test tests::settles_non_empty_text_json ... ok
+test client_project::tests::normalizes_and_projects_all_four_protocols_json_and_sse ... ok
+test client_project::tests::responses_and_anthropic_sse_emit_complete_tool_call_and_thinking_blocks ... ok
+test depth_tests::tests::projects_history_images_to_text_placeholder ... ok
+test stream_translate::stream_translate_tests::tests::anthropic_to_gemini_streams_text_and_finish ... ok
+test depth_tests::tests::reasoning_only_200_stays_empty502_across_all_four_protocols ... ok
+test tests::settles_non_empty_text_sse_ending_with_done ... ok
+test stream_translate::stream_translate_tests::tests::responses_to_chat_and_chat_to_anthropic_translate_cleanly ... ok
+test tests::harvest_tools_extracts_parameter_and_json_invokes_and_rejects_malformed ... ok
+test tests::structured_tool_calls_with_null_content_are_deliverable ... ok
+test request_project::tests::relay_mode_across_all_four_protocols ... ok
+test depth_tests::tests::multipart_content_and_tool_results_relay_across_protocols ... ok
+test depth_tests::tests::reasoning_preserved_alongside_text_across_all_four_protocols ... ok
+test stream_translate::stream_translate_tests::tests::chat_to_responses_streams_reasoning_text_and_tool_calls_incrementally ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (v4/target/debug/build/v4-router/1d26d2c6755c68dd/out/v4_router-1d26d2c6755c68dd)
+
+running 15 tests
+test router_tests::tests::concurrency_admit_circuit_covers_all_five_pla_paths_and_ladder ... ok
+test router_tests::tests::health_store_cycles_healthy_cooldown_probe_healthy ... ok
+test router_tests::tests::flag_row_override_changes_selection_outcome ... ok
+test router_tests::tests::returns_exhausted_when_all_excluded_or_unhealthy ... ok
+test router_tests::tests::skips_cooling_down_and_disabled_selects_half_open_probe ... ok
+test router_tests::tests::session_affinity_pin_and_failover_clear ... ok
+test router_tests::tests::skips_excluded_provider_and_mints_dispatch_auth ... ok
+test router_tests::tests::multi_key_rotation_cycles_across_k1_and_k2 ... ok
+test router_tests::tests::vision_filtering_skips_non_vision_candidates ... ok
+test router_tests::tests::turn_window_circuit_covers_exclusion_wrapping_window_and_turn_estimator ... ok
+test router_tests::tests::classify_detects_all_route_pool_classes_and_priority ... ok
+test router_tests::tests::model_unavailable_cooldown_isolates_models_and_expires_cleanly ... ok
+test router_tests::tests::health_store_cooldown_expiry_transitions_to_half_open_probe ... ok
+test router_tests::tests::health_store_escalates_cooldown_and_recools_from_half_open_probe ... ok
+test router_tests::tests::key_cooldown_isolates_siblings_and_expires_cleanly ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+     Running unittests src/lib.rs (v4/target/debug/build/v4-runtime/35e453e9ff236746/out/v4_runtime-35e453e9ff236746)
+
+running 31 tests
+test candidate_plan::candidate_plan_tests::tests::content_policy_403_detector_distinguishes_audit_from_auth ... ok
+test candidate_plan::candidate_plan_tests::tests::stream_mode_and_auth_scheme_tables ... ok
+test sample_capture::sample_capture_tests::tests::protocol_subdir_and_provider_sanitization_match_contract ... ok
+test event_ring::tests::event_ring_caps_capacity_and_returns_newest_first ... ok
+test watch_format::watch_format_tests::tests::color_policy_defaults_on_and_honors_no_color_flag ... ok
+test sample_capture::sample_capture_tests::tests::redact_json_recursively_scrubs_keys_and_secret_strings ... ok
+test webui::webui_tests::tests::parses_upstream_http_response_and_log_events ... ok
+test server::server_tests::tests::parse_gemini_model_action_handles_stream_nonstream_and_invalid ... ok
+test candidate_plan::candidate_plan_tests::tests::saturation_skips_busy_provider_and_reports_all_saturated ... ok
+test sample_capture::sample_capture_tests::tests::redact_error_body_scrubs_secrets_and_truncates_utf8_boundary ... ok
+test continuation_store::tests::evicts_oldest_when_bounded_capacity_exceeded ... ok
+test server::server_tests::tests::extract_console_meta_prioritizes_cache_key_and_session_over_project ... ok
+test access_log::tests::sanitize_error_hint_extracts_json_fields_and_redacts_secrets ... ok
+test watch_format::watch_format_tests::tests::formats_legacy_and_supervisor_lines ... ok
+test watch_format::watch_format_tests::tests::formats_v3_three_column_layout_and_ansi_colors ... ok
+test candidate_plan::candidate_plan_tests::tests::key_cooldown_model_failover_and_port_filter ... ok
+test candidate_plan::candidate_plan_tests::tests::turn_limit_exclusion_and_rotation_window_filter_candidates ... ok
+test candidate_plan::candidate_plan_tests::tests::multi_interface_provider_matches_entry_protocol_automatically ... ok
+test webui::webui_tests::tests::static_asset_table_covers_all_ui_files_and_api_redacts_secrets ... ok
+test candidate_plan::candidate_plan_tests::tests::turn_route_split_models_and_image_expansion ... ok
+test slot_store::slot_store_tests::tests::fifo_queue_promotes_on_drop_and_local_overload_escalates ... ok
+test provider_ops::provider_ops_tests::tests::get_masks_inline_api_keys_and_never_leaks_secret_or_host_path ... ok
+test provider_ops::provider_ops_tests::tests::put_rejects_invalid_toml_and_unmatched_placeholder_without_touching_disk ... ok
+test sample_capture::sample_capture_tests::tests::capture_honors_env_override_writes_private_json_and_leaves_no_tmp ... ok
+test slot_store::slot_store_tests::tests::slot_store_enforces_per_key_cap_releases_on_drop_and_reclaims_stale ... ok
+test provider_ops::provider_ops_tests::tests::path_traversal_ids_are_rejected ... ok
+test provider_ops::provider_ops_tests::tests::put_restores_masked_key_creates_backup_and_saves_atomically ... ok
+test server::server_tests::tests::streaming_sse_emits_keepalive_and_releases_inflight_guard ... ok
+test provider_ops::provider_ops_tests::tests::probe_hits_mock_tcp_server_without_mutating_health_store ... ok
+test sample_capture::sample_capture_tests::tests::write_sample_enforces_retention_cap_and_preserves_other_entries ... ok
+test server::server_tests::tests::wait_for_inflight_drain_returns_when_last_guard_drops ... ok
+
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running unittests src/main.rs (v4/target/debug/build/v4-runtime/c4a26fab0cb422d2/out/rccv4-c4a26fab0cb422d2)
+
+running 1 test
+test cli_args::tests::resolves_state_dir_and_only_port_and_pid ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (v4/target/debug/build/v4-transport/79e59c86d4e269e2/out/v4_transport-79e59c86d4e269e2)
+
+running 15 tests
+test transport_tests::tests::filter_custom_headers_skips_empty_and_reserved_names ... ok
+test transport_tests::tests::auth_scheme_header_filtering_and_selection ... ok
+test stream_client_tests::tests::detect_deliverable_sse_line_distinguishes_reasoning_and_deliverable ... ok
+test stream_client_tests::tests::detect_deliverable_responses_extended_events_and_completed_items ... ok
+test stream_client_tests::tests::extract_usage_covers_chat_responses_anthropic_and_gemini ... ok
+test transport_tests::tests::fold_sse_preserves_custom_tool_call_as_canonical_tool_calls ... ok
+test transport_tests::tests::fold_sse_merges_text_and_tool_call_deltas ... ok
+test transport_tests::tests::fold_sse_supports_responses_anthropic_and_gemini ... ok
+test transport_tests::tests::resolve_static_credential_supports_literal_env_token_secret_and_fails_closed ... ok
+test transport_tests::tests::resolve_static_credential_for_provider_scoped_matching_and_fail_closed ... ok
+test stream_client_tests::tests::client_disconnect_cancels_stalled_stream_immediately ... ok
+test stream_client_tests::tests::translated_streaming_forwards_incremental_chunks_and_finish ... ok
+test stream_client_tests::tests::post_commit_stream_read_error_emits_protocol_error_frame ... ok
+test stream_client_tests::tests::sse_first_frame_timeout_triggers_pre_commit_before_total_timeout ... ok
+test stream_client_tests::tests::active_reasoning_deltas_extend_pre_commit_deadline_until_deliverable ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+

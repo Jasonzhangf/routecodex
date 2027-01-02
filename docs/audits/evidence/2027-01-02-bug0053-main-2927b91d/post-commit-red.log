@@ -1,0 +1,8 @@
+Traceback (most recent call last):
+  File "/Volumes/extension/playground/routecodex/bug0053-terminal-20270101/v4/.agents/skills/verify-routecodex-v4/scripts/verify_sse_failure.py", line 176, in <module>
+    main()
+    ~~~~^^
+  File "/Volumes/extension/playground/routecodex/bug0053-terminal-20270101/v4/.agents/skills/verify-routecodex-v4/scripts/verify_sse_failure.py", line 155, in main
+    assert len(terminal) == 1 and record["body"].strip().endswith(terminal[0]), record
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: {'stream': True, 'status': 200, 'body': 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"probe"}\n\n: upstream keepalive\n\nevent: error\ndata: {"type":"error","error":{"type":"rate_limit_error","message":"synthetic busy"}}\n\n', 'elapsed_ms': 471}

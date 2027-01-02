@@ -361,28 +361,29 @@ fn scrub_stream_error_message(raw: &str) -> String {
 
 /// Build a protocol-aligned terminal SSE error frame to close a committed stream cleanly.
 pub(crate) fn format_post_commit_sse_error_frame(is_responses: bool, raw_err: &str) -> Vec<u8> {
-    let message = scrub_stream_error_message(raw_err);
-    let err_obj = serde_json::json!({
-        "type": "server_error",
-        "code": "upstream_stream_interrupted",
-        "message": message,
-    });
-    let frame = mux::mux2_lazy(
-        is_responses,
-        err_obj,
-        |err| {
-            let payload = serde_json::json!({
-                "type": "response.failed",
-                "response": { "status": "failed", "error": err },
-            });
-            format!("event: response.failed\ndata: {payload}\n\n")
-        },
-        |err| {
-            let payload = serde_json::json!({ "type": "error", "error": err });
-            format!("event: error\ndata: {payload}\n\n")
-        },
+    format_post_commit_failure(is_responses, "server_error", "upstream_stream_interrupted", &scrub_stream_error_message(raw_err))
+}
+
+pub(crate) fn format_explicit_responses_failure(body: &str) -> Vec<u8> {
+    let limited = serde_json::from_str::<Value>(body).is_ok_and(|v| cmp::eq(v.pointer("/error/type").and_then(Value::as_str), Some("rate_limit_error")));
+    let (kind, code) = mux::mux2(limited, ("rate_limit_error", "rate_limit_error"), ("server_error", "upstream_stream_failed"));
+    format_post_commit_failure(true, kind, code, "upstream response failed")
+}
+/// Keep a native Responses failure event byte-exact; synthesize one otherwise.
+pub(crate) fn post_commit_terminal_frame(block: &[u8], err_msg: &str) -> Vec<u8> {
+    let native = std::str::from_utf8(block).ok().is_some_and(|text| text.lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .filter_map(|data| serde_json::from_str::<Value>(data.trim()).ok())
+        .fold(false, |acc, value| logic::or(acc, cmp::eq(value.get("type").and_then(Value::as_str), Some("response.failed")))));
+    mux::mux2_lazy(native, block, |block| block.to_vec(), |_| format_explicit_responses_failure(err_msg))
+}
+fn format_post_commit_failure(is_responses: bool, kind: &str, code: &str, message: &str) -> Vec<u8> {
+    let error = serde_json::json!({ "type": kind, "code": code, "message": message });
+    let (event, payload) = mux::mux2_lazy(is_responses, error,
+        |error| ("response.failed", serde_json::json!({"type":"response.failed","response":{"status":"failed","error":error}})),
+        |error| ("error", serde_json::json!({"type":"error","error":error})),
     );
-    frame.into_bytes()
+    format!("event: {event}\ndata: {payload}\n\n").into_bytes()
 }
 
 pub(crate) fn observe_sse_line_scan(

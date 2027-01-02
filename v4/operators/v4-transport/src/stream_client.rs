@@ -9,7 +9,7 @@ use crate::http_client::{
 };
 use crate::sse_fold::fold_sse_to_completion_json;
 use crate::stream_observe::{
-    format_post_commit_sse_error_frame, observe_sse_line_scan, pre_commit_cap_ms,
+    format_post_commit_sse_error_frame, observe_sse_line_scan, post_commit_terminal_frame, pre_commit_cap_ms,
     SsePreCommitScan, StreamUsageAccumulator,
 };
 use futures_util::StreamExt;
@@ -24,6 +24,11 @@ pub use crate::stream_observe::{
 };
 
 const STREAM_CHANNEL_CAPACITY: usize = 32;
+
+fn next_frame_end(pending: &[u8]) -> Option<usize> {
+    let end = |pat: &[u8]| pending.windows(pat.len()).position(|w| w == pat).map(|p| p + pat.len());
+    end(b"\n\n").into_iter().chain(end(b"\r\n\r\n")).min()
+}
 
 /// Optional incremental SSE line translator hook decoupling `v4-transport` from `v4-protocol`.
 pub trait SseLineTranslator: Send {
@@ -149,21 +154,22 @@ async fn forward_one_chunk(
     bytes: Vec<u8>,
 ) -> bool {
     buf.pending.extend_from_slice(&bytes);
-    let mut out_chunks = Vec::new();
-    let scan = scan_complete_sse_lines(
-        &mut buf.pending,
-        &mut buf.current_event,
-        &mut buf.usage_acc,
-        buf.translator.as_mut(),
-        &mut out_chunks,
-    );
-    if let Some(err_msg) = scan.terminal_error {
-        eprintln!("v4-transport post-commit SSE terminal error: {err_msg}");
+    while let Some(end) = next_frame_end(&buf.pending) {
+        let frame: Vec<u8> = buf.pending.drain(..end).collect();
+        let mut lines = frame.clone();
+        let mut out_chunks = Vec::new();
+        let scan = scan_complete_sse_lines(&mut lines, &mut buf.current_event, &mut buf.usage_acc, buf.translator.as_mut(), &mut out_chunks);
+        if scan.terminal_error.is_some() && buf.is_responses_output {
+            eprintln!("v4-transport post-commit SSE terminal error: {:?}", scan.terminal_error);
+            send_all_chunks(tx, vec![post_commit_terminal_frame(&frame, &scan.terminal_error.unwrap_or_default())]).await;
+            return false;
+        }
+        let chunks = if buf.translator.is_some() { out_chunks } else { vec![frame] };
+        if !send_all_chunks(tx, chunks).await {
+            return false;
+        }
     }
-    if buf.translator.is_some() {
-        return send_all_chunks(tx, out_chunks).await;
-    }
-    tx.send(Ok(bytes)).await.is_ok()
+    true
 }
 
 async fn report_stream_read_error(tx: &ChunkSender, is_responses: bool, err: reqwest::Error) {
@@ -205,7 +211,7 @@ async fn run_stream_forwarder(
     state_ok: SealedState<ProviderAttemptState>,
     mut buf: PreCommitBuffer,
 ) {
-    let mut read_errored = false;
+    let mut flush_tail = true;
     loop {
         let next_item = tokio::select! {
             biased;
@@ -215,16 +221,19 @@ async fn run_stream_forwarder(
         let Some(chunk_res) = next_item else { break };
         match chunk_res {
             Ok(bytes) => {
-                if !forward_one_chunk(&tx, &mut buf, bytes).await { break; }
+                if !forward_one_chunk(&tx, &mut buf, bytes).await {
+                    flush_tail = false;
+                    break;
+                }
             }
             Err(err) => {
-                read_errored = true;
+                flush_tail = false;
                 report_stream_read_error(&tx, buf.is_responses_output, err).await;
                 break;
             }
         }
     }
-    if !read_errored {
+    if flush_tail {
         flush_stream_tail(&tx, &mut buf).await;
     }
     if !usage_tx.is_closed() {
