@@ -85,8 +85,6 @@ pub enum ErrorPlan {
     AbortInvalidRequest,
 }
 
-const RECOVERABLE_HTTP_STATUSES: &[u16] = &[400, 401, 403, 404, 408, 422, 429];
-
 // Fact vector: [is_request_invalid, is_recoverable_upstream, is_empty_502, has_remaining_candidate].
 // Covers all 2^4 = 16 combinations with mutually exclusive rows.
 // @table:decisions id=v4.decisions.error_recovery object=ErrorSettlement hit=unique
@@ -199,10 +197,7 @@ fn error_source_flags(facts: &ErrorSourceFacts) -> [bool; 4] {
     let status_code = facts.status.unwrap_or(0);
     let recoverable_http = logic::and(
         cmp::eq(facts.kind, ErrorSourceKind::UpstreamHttp),
-        logic::or(
-            cmp::in_range_incl(status_code, 500, 599),
-            RECOVERABLE_HTTP_STATUSES.contains(&status_code),
-        ),
+        logic::not(cmp::in_range_incl(status_code, 200, 299)),
     );
     let is_recoverable_upstream = logic::or(is_transport, recoverable_http);
     [

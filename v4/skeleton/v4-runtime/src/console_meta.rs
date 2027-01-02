@@ -212,7 +212,7 @@ fn detect_client_label(headers: &HeaderMap) -> Option<&'static str> {
         .find_map(|(needle, label)| mux::gate_opt(ua.contains(needle), *label))
 }
 
-fn fallback_color_key(client: Option<&str>, project: Option<&str>) -> Option<String> {
+fn derived_color_key(client: Option<&str>, project: Option<&str>) -> Option<String> {
     client
         .zip(project)
         .map(|(c, p)| format!("rcc-session:{c}:{p}"))
@@ -231,7 +231,7 @@ pub(super) fn extract_console_meta(headers: &HeaderMap, req_body: &Value) -> Con
     let client = detect_client_label(headers);
     let color_key = prompt_cache_key
         .or_else(|| session_id.clone())
-        .or_else(|| fallback_color_key(client, project.as_deref()));
+        .or_else(|| derived_color_key(client, project.as_deref()));
 
     ConsoleRequestMeta {
         session_id,

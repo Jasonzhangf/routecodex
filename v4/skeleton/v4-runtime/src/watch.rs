@@ -172,7 +172,11 @@ async fn follow_log_loop(
     raw_json: bool,
     use_color: bool,
 ) -> Result<(), String> {
-    let initial_offset = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
+    let initial_offset = match std::fs::metadata(&log_path) {
+        Ok(m) => m.len(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(err) => return Err(format!("WATCH_STAT_FAILED: {err}")),
+    };
     let mut state = FollowState {
         offset: initial_offset,
         pending: String::new(),

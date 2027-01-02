@@ -186,13 +186,17 @@ fn step_select_profile(
             payload: input.body,
         },
     )?;
+    let passthrough_name = mux::mux2(
+        lookup_profile_row(policy.profiles, "compat:passthrough").is_ok(),
+        "compat:passthrough",
+        "default",
+    );
     let chosen_name = mux::mux2_owned(
         decision.value,
         requested_owned,
-        "compat:passthrough".to_owned(),
+        passthrough_name.to_owned(),
     );
     let (applied_profile, rules) = lookup_profile_row(policy.profiles, &chosen_name)
-        .or_else(|_| lookup_profile_row(policy.profiles, "default"))
         .map_err(str::to_owned)
         .copied()?;
     Ok(ResolvedCompatPlan {

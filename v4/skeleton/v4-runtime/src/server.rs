@@ -175,8 +175,17 @@ async fn post_gemini_models(
     dispatch_http_proxy(state, peer, &headers, WireProtocol::GeminiChat, Some(model), req_body, Some(stream)).await
 }
 
-async fn post_images_generations(State(state): State<Arc<AppState>>, Json(req_body): Json<Value>) -> Response {
-    handle_images_generations(state, req_body).await
+async fn post_images_generations(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    State(state): State<Arc<AppState>>,
+    Json(req_body): Json<Value>,
+) -> Response {
+    let _inflight = InFlightGuard::acquire(&state.active_requests, &state.drain_notify);
+    match handle_images_generations(state.clone(), req_body).await {
+        DriverOutcome::Json { status, body } => (StatusCode::from_u16(status).unwrap_or(StatusCode::OK), Json(body)).into_response(),
+        DriverOutcome::TransportAbort { reason } => trigger_transport_abort(&state, peer, &reason).await,
+        _ => trigger_transport_abort(&state, peer, "UNEXPECTED_IMAGE_OUTCOME").await,
+    }
 }
 
 fn build_router(state: Arc<AppState>) -> Router {

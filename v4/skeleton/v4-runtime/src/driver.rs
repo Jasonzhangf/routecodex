@@ -54,8 +54,6 @@ use driver_pipe::{
     resolve_requested_model, resolve_want_stream, LogRecordSpec, OutboundRequestSpec,
 };
 
-const MAX_ATTEMPTS: usize = 32;
-
 /// Per-listener runtime state sharing `ConfigManifest`, `HealthStore`, `ContinuationStore`, and `SlotStore`.
 pub struct AppState {
     pub manifest: Arc<ConfigManifest>,
@@ -130,7 +128,7 @@ pub(super) fn apply_health_event(store: &HealthStore, pid: &ProviderId, ev: Prov
     }
 }
 
-pub(super) fn apply_failure_cooldown(store: &HealthStore, pid: &ProviderId, floor_ms: u64) {
+pub(crate) fn apply_failure_cooldown(store: &HealthStore, pid: &ProviderId, floor_ms: u64) {
     if let Err(err) = store.apply_failure_cooldown(pid, floor_ms) {
         tracing::debug!(provider = %pid.as_str(), %err, "provider failure cooldown ignored");
     }
@@ -368,14 +366,12 @@ pub async fn handle_proxy_request_with_context(
         Err(outcome) => return outcome,
     };
     let mut loop_state = LoopState::new();
-    for _ in 0..MAX_ATTEMPTS {
+    loop {
         match run_single_attempt(&ctx, &mut loop_state, exec_state).await {
             AttemptStep::Retry(next) => exec_state = next,
             AttemptStep::Return(outcome) => return outcome,
         }
     }
-    ctx.capture("none", "", 502, "ERR_MAX_ATTEMPTS_EXCEEDED", &ctx.effective_req_body, "ERR_MAX_ATTEMPTS_EXCEEDED");
-    abort_outcome(exec_state, "ERR_MAX_ATTEMPTS_EXCEEDED".to_owned())
 }
 
 /// Handle a proxy request with optional inbound session affinity header (`x-session-id`).

@@ -209,6 +209,53 @@ mod tests {
     }
 
     #[test]
+    fn uncommon_non_2xx_http_statuses_recover_while_candidates_remain() {
+        for status in [307, 402, 405, 409, 410, 413, 415, 451] {
+            let recover = v4_error_adjudicate_circuit()
+                .run(
+                    &DEFAULT_ERROR_ADJUDICATE_POLICY,
+                    ErrorSourceFacts {
+                        kind: ErrorSourceKind::UpstreamHttp,
+                        status: Some(status),
+                        has_remaining_candidate: true,
+                        provider_id: Some(pid("p-uncommon")),
+                    },
+                )
+                .expect("circuit succeeds");
+            assert!(
+                matches!(
+                    recover,
+                    ErrorSettlementOutcome::RecoverNextProvider {
+                        health_event: Some(ProviderHealthEvent::TripCooldown),
+                        reason_code: "ERR_UPSTREAM_RECOVER",
+                        ..
+                    }
+                ),
+                "expected recovery for status={status}, got {recover:?}"
+            );
+            let exhausted = v4_error_adjudicate_circuit()
+                .run(
+                    &DEFAULT_ERROR_ADJUDICATE_POLICY,
+                    ErrorSourceFacts {
+                        kind: ErrorSourceKind::UpstreamHttp,
+                        status: Some(status),
+                        has_remaining_candidate: false,
+                        provider_id: Some(pid("p-uncommon")),
+                    },
+                )
+                .expect("circuit succeeds");
+            match exhausted {
+                ErrorSettlementOutcome::TerminalAbort(term) => {
+                    assert_eq!(term.status(), 502);
+                    assert_eq!(term.code(), "ERR_UPSTREAM_EXHAUSTED");
+                    assert!(!term.message().contains(&status.to_string()));
+                }
+                other => panic!("expected TerminalAbort for status={status}, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn changing_flag_row_changes_settlement_outcome() {
         const ALWAYS_ABORT_PLA: &[FlagRow<ErrorPlan, 4>] = &[FlagRow {
             when: [ANY, ANY, ANY, ANY],

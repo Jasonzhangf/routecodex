@@ -31,9 +31,9 @@ use crate::candidate_plan::{
 use crate::slot_store::{acquire_provider_slot_for_key, SlotLeaseGuard};
 
 use super::driver_pipe::{
-    build_outbound_request_pure, build_route_select_input, is_relay_streaming_eligible,
-    select_attempt_body, transport_facts, LogRecordSpec, OutboundRequestSpec,
-    ProtocolSseTranslator,
+    build_outbound_request_pure, build_route_select_input, empty_502_facts,
+    is_relay_streaming_eligible, select_attempt_body, transport_facts, LogRecordSpec,
+    OutboundRequestSpec, ProtocolSseTranslator,
 };
 use super::driver_settle::settle_attempt_outcome;
 use super::{
@@ -158,20 +158,18 @@ fn build_prepared_wire(
     key_alias: &str,
     effective_model: &str,
     attempt_body: &Value,
-) -> Result<(WireProtocol, Option<String>, bool, ProviderWireRequest), (bool, String)> {
+) -> Result<(WireProtocol, Option<String>, bool, ProviderWireRequest), String> {
     let (target_protocol, base_url, compat_profile, timeout_ms) =
-        resolve_effective_target_for_entry(cfg, iface, ctx.entry_protocol, ctx.default_timeout_ms)
-            .map_err(|err| (true, err))?;
+        resolve_effective_target_for_entry(cfg, iface, ctx.entry_protocol, ctx.default_timeout_ms)?;
     let upstream_stream = should_stream_upstream(cfg.upstream_stream_mode(), ctx.want_stream, target_protocol);
-    let api_key = resolve_provider_key(cfg, key_alias).map_err(|err| (true, err))?;
+    let api_key = resolve_provider_key(cfg, key_alias)?;
     let wire_req = build_outbound_request_pure(OutboundRequestSpec {
         entry_protocol: ctx.entry_protocol, target_protocol, base_url: &base_url,
         compat_profile: compat_profile.as_deref(), timeout_ms,
         sse_first_frame_timeout_ms: cfg.sse_first_frame_timeout_ms(),
         headers: cfg.headers().to_vec(), model: effective_model,
         req_body: attempt_body, api_key, upstream_stream,
-    })
-    .map_err(|err| (err.starts_with("COMPAT_INCOMPATIBLE_CIPHER_ONLY"), err))?;
+    })?;
     Ok((target_protocol, compat_profile, upstream_stream, wire_req))
 }
 
@@ -182,17 +180,17 @@ fn prepare_provider_attempt(
     excluded: &[ProviderId],
     effective_model: String,
     attempt_body: Value,
-) -> Result<PreparedAttempt, (bool, ProviderId, String, String, Value)> {
+) -> Result<PreparedAttempt, (ProviderId, String, String, Value)> {
     let provider_id = dispatch.provider_id;
     let has_remaining = has_remaining_after(tiers, excluded, &provider_id);
     let iface = find_interface_override(tiers, &provider_id, &dispatch.key_alias, &dispatch.model);
     let Some(cfg) = ctx.state.manifest.provider(&provider_id) else {
-        return Err((true, provider_id, effective_model, "PROVIDER_NOT_FOUND".to_owned(), attempt_body));
+        return Err((provider_id, effective_model, "PROVIDER_NOT_FOUND".to_owned(), attempt_body));
     };
     let (target_protocol, compat_profile, upstream_stream, wire_req) =
         match build_prepared_wire(ctx, cfg, iface, &dispatch.key_alias, &effective_model, &attempt_body) {
             Ok(v) => v,
-            Err((rec, err)) => return Err((rec, provider_id, effective_model, err, attempt_body)),
+            Err(err) => return Err((provider_id, effective_model, err, attempt_body)),
         };
     let direct_stream = is_direct_streaming_eligible(
         ctx.entry_protocol, target_protocol, ctx.want_stream, upstream_stream, compat_profile.as_deref(),
@@ -255,6 +253,9 @@ async fn acquire_attempt_slot(
     ).await {
         Ok(guard) => SlotAcquireStep::Acquired(guard),
         Err("CONCURRENCY_SLOT_BUSY_FAST") => {
+            if tokio::time::Instant::now() >= ctx.request_deadline {
+                return SlotAcquireStep::Busy("CONCURRENCY_SLOT_BUSY");
+            }
             tokio::time::sleep(Duration::from_millis(25)).await;
             SlotAcquireStep::RetryFast
         }
@@ -318,14 +319,15 @@ fn handle_prepare_failure(
     loop_state: &mut LoopState,
     tiers: &[Vec<ExpandedCandidate>],
     exec_state: SealedState<RequestExecutionState>,
-    err_info: (bool, ProviderId, String, String, Value),
+    err_info: (ProviderId, String, String, Value),
 ) -> AttemptStep {
-    let (recoverable, pid, model, detail, body) = err_info;
-    if !recoverable {
-        ctx.capture(pid.as_str(), &model, 502, &detail, &body, &detail);
-        return AttemptStep::Return(abort_outcome(exec_state, detail));
-    }
-    let facts = transport_facts(has_remaining_after(tiers, &loop_state.excluded_providers, &pid), pid.clone());
+    let (pid, model, detail, body) = err_info;
+    let has_remaining = has_remaining_after(tiers, &loop_state.excluded_providers, &pid);
+    let facts = if detail.starts_with("COMPAT_") || detail.starts_with("PROJECT_") {
+        empty_502_facts(has_remaining, pid.clone())
+    } else {
+        transport_facts(has_remaining, pid.clone())
+    };
     match recover_or_abort(&ctx.state, exec_state, &mut loop_state.excluded_providers, facts, Some(&detail), ctx.session_key.as_deref()) {
         Ok(next) => AttemptStep::Retry(next),
         Err(outcome) => {

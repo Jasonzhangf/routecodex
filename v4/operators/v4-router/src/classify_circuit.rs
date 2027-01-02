@@ -47,7 +47,7 @@ pub struct RouteClassifyInput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteClassifyOutput {
     pub primary_pool: String,
-    pub fallback_pools: Vec<String>,
+    pub secondary_pools: Vec<String>,
     pub requires_vision: bool,
     pub estimated_tokens: usize,
 }
@@ -222,7 +222,7 @@ fn body_tool_hints(body: &Value) -> (bool, bool) {
 }
 
 fn estimate_tokens(body: &Value) -> usize {
-    serde_json::to_string(body).unwrap_or_default().len() / 4
+    body.to_string().len() / 4
 }
 
 fn pool_list_contains(pools: &[String], target: &str) -> bool {
@@ -246,8 +246,8 @@ fn resolve_pool_chain(chain: &[&str], available_pools: &[String]) -> (String, Ve
     );
     let mut iter = resolved.into_iter();
     let primary_pool = iter.next().unwrap_or_else(|| "default".to_owned());
-    let fallback_pools = iter.collect();
-    (primary_pool, fallback_pools)
+    let secondary_pools = iter.collect();
+    (primary_pool, secondary_pools)
 }
 
 fn step_classify_pool(
@@ -288,11 +288,11 @@ fn step_transition_and_resolve_pools(
     let (normalized, _) = l0_fsm_transition(cold, received, RequestExecutionEvent::Normalize)?;
     let (_routed, _) = l0_fsm_transition(cold, normalized, RequestExecutionEvent::Route)?;
     let (_, chain) = lut::lookup_unique(cold.pool_chains, |(cls, _)| cmp::eq(*cls, input.value))?;
-    let (primary_pool, fallback_pools) =
+    let (primary_pool, secondary_pools) =
         resolve_pool_chain(chain, &input.payload.available_pools);
     Ok(RouteClassifyOutput {
         primary_pool,
-        fallback_pools,
+        secondary_pools,
         requires_vision: input.payload.requires_vision,
         estimated_tokens: input.payload.estimated_tokens,
     })

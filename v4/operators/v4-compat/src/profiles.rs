@@ -5,7 +5,7 @@
 //! wildcard matching and no dynamic learned denylist.
 
 use pipeline_runtime::operators::identity::{self, AliasRow};
-use pipeline_runtime::operators::lut;
+use pipeline_runtime::operators::{lut, mux};
 
 /// Supported declarative RFC 6901 pointer operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,9 +200,13 @@ pub(crate) fn lookup_profile_row<'a>(
     profiles: &'a [(&'static str, &'static [CompatRule])],
     name: &str,
 ) -> Result<&'a (&'static str, &'static [CompatRule]), &'static str> {
-    lut::lookup_unique(profiles, |(label, _)| identity::key_eq(*label, name)).or_else(|_| {
-        identity::canonical_key(name, COMPAT_PROFILE_ALIASES).and_then(|canonical| {
-            lut::lookup_unique(profiles, |(label, _)| identity::key_eq(*label, &canonical))
-        })
-    })
+    let exact = lut::lookup_unique(profiles, |(label, _)| identity::key_eq(*label, name)).ok();
+    let alias_target = COMPAT_PROFILE_ALIASES
+        .iter()
+        .find_map(|row| mux::gate_opt(identity::key_eq(row.alias, name), row.canonical));
+    let target = mux::mux_opt(alias_target, name);
+    exact.map_or_else(
+        || lut::lookup_unique(profiles, |(label, _)| identity::key_eq(*label, target)),
+        Ok,
+    )
 }

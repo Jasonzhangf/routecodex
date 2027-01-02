@@ -114,7 +114,7 @@ tiers = [[{ provider = "p_main", model = "m1" }]]
         let body = json!({ "messages": [{ "role": "user", "content": "hi" }] });
         let out_on = classify_route(on, WireProtocol::OpenAiChat, &body).expect("classify on");
         assert_eq!(out_on.primary_pool, "main");
-        assert!(out_on.fallback_pools.contains(&"default".to_owned()));
+        assert!(out_on.secondary_pools.contains(&"default".to_owned()));
 
         let out_off = classify_route(off, WireProtocol::OpenAiChat, &body).expect("classify off");
         assert_eq!(out_off.primary_pool, "default");

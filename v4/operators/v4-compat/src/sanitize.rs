@@ -120,11 +120,11 @@ pub fn strip_foreign_encrypted_content(
 }
 
 fn normalize_responses_tool_parameters(raw: Option<&Value>) -> Value {
-    let candidate = raw.cloned().unwrap_or(Value::Null);
-    let parsed = candidate
+    let candidate = mux::mux_opt(raw.cloned(), Value::Null);
+    let parsed_opt = candidate
         .as_str()
-        .and_then(|text| serde_json::from_str::<Value>(text).ok())
-        .unwrap_or(candidate);
+        .and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let parsed = mux::mux_opt(parsed_opt, candidate);
     mux::mux2_owned(
         parsed.is_object(),
         parsed,
