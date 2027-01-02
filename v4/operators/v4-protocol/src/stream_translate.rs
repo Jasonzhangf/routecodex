@@ -119,6 +119,11 @@ impl StreamTranslator {
         }
     }
 
+    /// Return the target client wire protocol emitted by this translator.
+    pub fn client_protocol(&self) -> WireProtocol {
+        self.client
+    }
+
     /// Consume one upstream SSE line (with or without trailing newline) and return client frames.
     pub fn push_line(&mut self, line: &str) -> Vec<SseFrame> {
         let trimmed = line.trim();
