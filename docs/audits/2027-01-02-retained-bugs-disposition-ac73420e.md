@@ -20,6 +20,32 @@ The existing `v4/.agents/skills/verify-routecodex-v4/scripts/verify_sse_failure.
 
 Workspace lib/bin tests, AST, root and V4 AppSDK verification, table standard/audit, strict chip-netlist, and `verify-v4.sh all` pass. Root AppSDK no longer reports `REQUIREMENTS_INVALID`; it reports requirements version 58. AST reports zero violations. These are source/build results, not installed-runtime results.
 
+## Reproduce the fixed source baseline
+
+All commands below run from the repository root at product commit `ac73420e9a2f5554396e17856a1976b5175609a8`. The evidence-only commit does not change this product baseline. Use an isolated checkout of that commit; do not run against an installed binary. The receipts above are the original measured run; the output directory below is for a new run.
+
+```sh
+cargo test --manifest-path v4/Cargo.toml --workspace --lib --bins
+cargo run --manifest-path v4/Cargo.toml -p v4-ast-gate -- --root v4
+appsdk verify v4
+appsdk verify .
+python3 ~/.agents/skills/table-driven-architecture/scripts/table_tool.py check-standard --root v4 --strict
+python3 ~/.agents/skills/table-driven-architecture/scripts/table_tool.py audit --root v4 --strict
+chip-netlist build --root v4 --strict
+bash v4/.agents/skills/verify-routecodex-v4/scripts/verify-v4.sh all
+cargo build --manifest-path v4/Cargo.toml -p v4-runtime --bin rccv4
+```
+
+For each of `error`, `truncated`, `committed-error`, `coalesced-error`, `native-failure`, `mixed-newline`, `committed-truncated`, and `client-disconnect`, substitute its name for `MODE` in this invocation:
+
+```sh
+python3 v4/.agents/skills/verify-routecodex-v4/scripts/verify_sse_failure.py --binary v4/target/debug/rccv4 --output build-control/replay/MODE --mode MODE --entry openai-responses --stream true
+python3 v4/.agents/skills/verify-routecodex-v4/scripts/verify_sse_failure.py --binary v4/target/debug/rccv4 --output build-control/replay/relay-success --mode relay-success --entry openai-chat --stream true
+python3 v4/.agents/skills/verify-routecodex-v4/scripts/verify_sse_failure.py --binary v4/target/debug/rccv4 --output build-control/replay/buffered --mode error --entry openai-responses --stream false
+```
+
+The retained [verify-v4-all summary](evidence/2027-01-02-currentmain-ac73420e/verify-v4-all-summary.json) is copied unchanged from run `run-20270102T120806Z-9826`: `status=pass`, 44 checks, 50 mock requests. Its PID is historical, not a live-resource claim. The absolute build-output path in `verify-v4-all.log` records the original run location; this committed summary remains readable after worktree cleanup.
+
 ## Per-ticket disposition
 
 - BUG-0011: the original V3 production paths are absent from current main. Current production V4 has no `include!`, cross-directory `#[path]`, or glob `pub use`; the 11 production path mounts resolve to same-directory siblings. Maximum production file size is 448 lines. Ordinary inline `#[cfg(test)]` modules are not the original V3 mixed-responsibility defect. See the prior [structure receipt](2027-01-02-bug0011-current-v4-structure-verification.md). Source disposition: original anchors no longer applicable after V4 replacement. Root governance also passes now.
