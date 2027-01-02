@@ -9,7 +9,7 @@ use crate::http_client::{
 };
 use crate::sse_fold::fold_sse_to_completion_json;
 use crate::stream_observe::{
-    format_post_commit_sse_error_frame, observe_sse_line_scan, pre_commit_cap_ms,
+    format_explicit_responses_failure, format_post_commit_sse_error_frame, observe_sse_line_scan, pre_commit_cap_ms,
     SsePreCommitScan, StreamUsageAccumulator,
 };
 use futures_util::StreamExt;
@@ -159,6 +159,10 @@ async fn forward_one_chunk(
     );
     if let Some(err_msg) = scan.terminal_error {
         eprintln!("v4-transport post-commit SSE terminal error: {err_msg}");
+        if buf.is_responses_output {
+            send_all_chunks(tx, vec![format_explicit_responses_failure(&err_msg)]).await;
+            return false;
+        }
     }
     if buf.translator.is_some() {
         return send_all_chunks(tx, out_chunks).await;
@@ -205,7 +209,7 @@ async fn run_stream_forwarder(
     state_ok: SealedState<ProviderAttemptState>,
     mut buf: PreCommitBuffer,
 ) {
-    let mut read_errored = false;
+    let mut flush_tail = true;
     loop {
         let next_item = tokio::select! {
             biased;
@@ -215,16 +219,19 @@ async fn run_stream_forwarder(
         let Some(chunk_res) = next_item else { break };
         match chunk_res {
             Ok(bytes) => {
-                if !forward_one_chunk(&tx, &mut buf, bytes).await { break; }
+                if !forward_one_chunk(&tx, &mut buf, bytes).await {
+                    flush_tail = false;
+                    break;
+                }
             }
             Err(err) => {
-                read_errored = true;
+                flush_tail = false;
                 report_stream_read_error(&tx, buf.is_responses_output, err).await;
                 break;
             }
         }
     }
-    if !read_errored {
+    if flush_tail {
         flush_stream_tail(&tx, &mut buf).await;
     }
     if !usage_tx.is_closed() {
