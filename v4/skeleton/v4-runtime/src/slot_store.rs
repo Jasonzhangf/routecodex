@@ -112,31 +112,25 @@ fn slot_key(pid: &ProviderId, key_alias: &str) -> SlotKey {
 }
 
 impl SlotStore {
-    pub fn new() -> Self {
-        Self::default()
-    }
+    pub fn new() -> Self { Self::default() }
 
-    pub fn slot_released_notified(&self) -> tokio::sync::futures::Notified<'_> {
-        self.slot_released.notified()
-    }
+    pub fn slot_released_notified(&self) -> tokio::sync::futures::Notified<'_> { self.slot_released.notified() }
 
     /// Wait until any concurrency slot releases or `max_wait` (capped at 500ms) elapses.
     pub async fn wait_for_any_slot_release(&self, max_wait: Duration) {
         let wait = max_wait.min(Duration::from_millis(500));
-        if wait.is_zero() {
-            return;
-        }
+        if wait.is_zero() { return; }
         let notified = self.slot_released.notified();
         tokio::pin!(notified);
-        let _ = tokio::time::timeout(wait, notified).await;
+        if let Err(elapsed) = tokio::time::timeout(wait, notified).await {
+            tracing::trace!(?elapsed, "slot release wait timed out");
+        }
     }
 
     /// Total active leases across all keys of `pid` (used by monitoring/WebUI).
     pub fn active_count(&self, pid: &ProviderId, stale_lease_ms: u64) -> usize {
         let now = Instant::now();
-        let Ok(mut guard) = self.inner.lock() else {
-            return 0;
-        };
+        let Ok(mut guard) = self.inner.lock() else { return 0 };
         let mut total = 0usize;
         for ((p, _), list) in guard.leases.iter_mut() {
             if p == pid {
@@ -147,40 +141,19 @@ impl SlotStore {
         total
     }
 
-    pub fn active_count_for_key(
-        &self,
-        pid: &ProviderId,
-        key_alias: &str,
-        stale_lease_ms: u64,
-    ) -> usize {
+    pub fn active_count_for_key(&self, pid: &ProviderId, key_alias: &str, stale_lease_ms: u64) -> usize {
         let now = Instant::now();
-        let Ok(mut guard) = self.inner.lock() else {
-            return 0;
-        };
-        if let Some(list) = guard.leases.get_mut(&slot_key(pid, key_alias)) {
-            reclaim_stale(list, stale_lease_ms, now);
-            list.len()
-        } else {
-            0
-        }
+        let Ok(mut guard) = self.inner.lock() else { return 0 };
+        let Some(list) = guard.leases.get_mut(&slot_key(pid, key_alias)) else { return 0 };
+        reclaim_stale(list, stale_lease_ms, now);
+        list.len()
     }
 
-    pub fn try_acquire(
-        &self,
-        pid: &ProviderId,
-        max_in_flight: u32,
-        stale_lease_ms: u64,
-    ) -> Option<SlotLeaseGuard> {
+    pub fn try_acquire(&self, pid: &ProviderId, max_in_flight: u32, stale_lease_ms: u64) -> Option<SlotLeaseGuard> {
         self.try_acquire_key(pid, "", max_in_flight, stale_lease_ms)
     }
 
-    pub fn try_acquire_key(
-        &self,
-        pid: &ProviderId,
-        key_alias: &str,
-        max_in_flight: u32,
-        stale_lease_ms: u64,
-    ) -> Option<SlotLeaseGuard> {
+    pub fn try_acquire_key(&self, pid: &ProviderId, key_alias: &str, max_in_flight: u32, stale_lease_ms: u64) -> Option<SlotLeaseGuard> {
         let now = Instant::now();
         let key = slot_key(pid, key_alias);
         let mut guard = self.inner.lock().ok()?;
@@ -203,11 +176,7 @@ impl SlotStore {
         let key = slot_key(pid, key_alias);
         let ticket_id = self.next_ticket_id.fetch_add(1, Ordering::Relaxed) + 1;
         if let Ok(mut guard) = self.inner.lock() {
-            guard
-                .fifo_queues
-                .entry(key.clone())
-                .or_default()
-                .push_back(ticket_id);
+            guard.fifo_queues.entry(key.clone()).or_default().push_back(ticket_id);
         }
         FifoWaiterTicket {
             inner: Arc::clone(&self.inner),
@@ -218,15 +187,8 @@ impl SlotStore {
     }
 
     pub fn is_fifo_head(&self, ticket: &FifoWaiterTicket) -> bool {
-        let Ok(guard) = self.inner.lock() else {
-            return true;
-        };
-        guard
-            .fifo_queues
-            .get(&ticket.key)
-            .and_then(VecDeque::front)
-            .copied()
-            == Some(ticket.ticket_id)
+        let Ok(guard) = self.inner.lock() else { return true };
+        guard.fifo_queues.get(&ticket.key).and_then(VecDeque::front).copied() == Some(ticket.ticket_id)
     }
 
     pub async fn wait_until_fifo_head(&self, ticket: &FifoWaiterTicket) {
@@ -241,22 +203,13 @@ impl SlotStore {
     }
 
     /// Record a retryable overload failure for a local `wait_until_slot` provider key.
-    pub fn record_local_overload(
-        &self,
-        pid: &ProviderId,
-        key_alias: &str,
-        custom_ladder: &[u64],
-    ) -> (u32, Duration) {
+    pub fn record_local_overload(&self, pid: &ProviderId, key_alias: &str, custom_ladder: &[u64]) -> (u32, Duration) {
         let key = slot_key(pid, key_alias);
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut guard = self.inner.lock().unwrap_or_else(|poison| poison.into_inner());
         let entry = guard.local_overload.entry(key).or_default();
         entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
         let ord = entry.consecutive_failures;
-        let wait_ms = resolve_local_overload_backoff_ms(ord, custom_ladder);
-        let delay = Duration::from_millis(wait_ms);
+        let delay = Duration::from_millis(resolve_local_overload_backoff_ms(ord, custom_ladder));
         entry.backoff_until = Some(tokio::time::Instant::now() + delay);
         (ord, delay)
     }
@@ -268,79 +221,59 @@ impl SlotStore {
         }
     }
 
-    pub fn local_backoff_until(
-        &self,
-        pid: &ProviderId,
-        key_alias: &str,
-    ) -> Option<tokio::time::Instant> {
+    pub fn local_backoff_until(&self, pid: &ProviderId, key_alias: &str) -> Option<tokio::time::Instant> {
         let key = slot_key(pid, key_alias);
         let now = tokio::time::Instant::now();
         let mut guard = self.inner.lock().ok()?;
         let until = guard.local_overload.get(&key)?.backoff_until?;
         if until > now {
-            Some(until)
-        } else {
-            if let Some(entry) = guard.local_overload.get_mut(&key) {
-                entry.backoff_until = None;
-            }
-            None
+            return Some(until);
         }
+        if let Some(entry) = guard.local_overload.get_mut(&key) {
+            entry.backoff_until = None;
+        }
+        None
     }
 
-    pub fn is_blocked_for_selection(
-        &self,
-        pid: &ProviderId,
-        key_alias: &str,
-        max_in_flight: Option<u32>,
-        stale_lease_ms: u64,
-    ) -> bool {
-        let Some(limit) = max_in_flight else {
-            return false;
-        };
+    pub fn is_blocked_for_selection(&self, pid: &ProviderId, key_alias: &str, max_in_flight: Option<u32>, stale_lease_ms: u64) -> bool {
+        let Some(limit) = max_in_flight else { return false };
         if self.local_backoff_until(pid, key_alias).is_some() {
             return true;
         }
         let key = slot_key(pid, key_alias);
-        let now = Instant::now();
-        let Ok(mut guard) = self.inner.lock() else {
-            return false;
-        };
-        if guard
-            .fifo_queues
-            .get(&key)
-            .is_some_and(|q| !q.is_empty())
-        {
+        let Ok(mut guard) = self.inner.lock() else { return false };
+        if guard.fifo_queues.get(&key).is_some_and(|q| !q.is_empty()) {
             return true;
         }
-        if let Some(list) = guard.leases.get_mut(&key) {
+        let now = Instant::now();
+        guard.leases.get_mut(&key).is_some_and(|list| {
             reclaim_stale(list, stale_lease_ms, now);
-            return list.len() >= limit as usize;
+            list.len() >= limit as usize
+        })
+    }
+
+    fn collect_provider_saturated_keys(&self, p: &CompiledProvider, out: &mut HashSet<SlotKey>) {
+        let policy = p.concurrency();
+        let Some(limit) = policy.max_in_flight() else { return };
+        let (pid, stale_ms, entries) = (p.id(), policy.stale_lease_ms(), p.auth_entries());
+        if entries.is_empty() {
+            if self.is_blocked_for_selection(pid, "", Some(limit), stale_ms) {
+                out.insert(slot_key(pid, ""));
+            }
+            return;
         }
-        false
+        for entry in entries {
+            if self.is_blocked_for_selection(pid, entry.alias(), Some(limit), stale_ms) {
+                out.insert(slot_key(pid, entry.alias()));
+            }
+        }
     }
 
     /// Snapshot all currently saturated or FIFO/backoff-blocked `(provider_id, key_alias)` pairs.
     pub fn saturated_keys_for_manifest(&self, manifest: &ConfigManifest) -> HashSet<SlotKey> {
         let mut out = HashSet::new();
         for p in manifest.providers() {
-            let policy = p.concurrency();
-            let Some(limit) = policy.max_in_flight() else {
-                continue;
-            };
-            let stale_ms = policy.stale_lease_ms();
-            let pid = p.id();
-            let entries = p.auth_entries();
-            if entries.is_empty() {
-                if self.is_blocked_for_selection(pid, "", Some(limit), stale_ms) {
-                    out.insert(slot_key(pid, ""));
-                }
-            } else {
-                for entry in entries {
-                    if self.is_blocked_for_selection(pid, entry.alias(), Some(limit), stale_ms) {
-                        out.insert(slot_key(pid, entry.alias()));
-                    }
-                }
-            }
+            self.collect_provider_saturated_keys(p, &mut out);
         }
         out
     }
@@ -348,9 +281,7 @@ impl SlotStore {
     /// Snapshot active in-flight lease counts summed per provider (used by monitoring/WebUI).
     pub fn in_flight_snapshot(&self, stale_lease_ms: u64) -> Vec<(String, usize)> {
         let now = Instant::now();
-        let Ok(mut guard) = self.inner.lock() else {
-            return Vec::new();
-        };
+        let Ok(mut guard) = self.inner.lock() else { return Vec::new() };
         let mut summed: HashMap<String, usize> = HashMap::new();
         for ((pid, _), list) in guard.leases.iter_mut() {
             reclaim_stale(list, stale_lease_ms, now);
@@ -361,6 +292,71 @@ impl SlotStore {
         let mut out: Vec<(String, usize)> = summed.into_iter().collect();
         out.sort_by(|a, b| a.0.cmp(&b.0));
         out
+    }
+}
+
+struct AcquirePlan<'a> {
+    provider_id: &'a ProviderId,
+    key_alias: &'a str,
+    max_in_flight: u32,
+    stale_ms: u64,
+    wait_until_slot: bool,
+    effective_timeout_ms: u64,
+    ladder: Vec<u64>,
+}
+
+fn effective_acquire_timeout_ms(policy_timeout_ms: u64, deadline: Option<tokio::time::Instant>) -> u64 {
+    deadline.map_or(policy_timeout_ms, |cap| {
+        let rem = cap.saturating_duration_since(tokio::time::Instant::now()).as_millis() as u64;
+        policy_timeout_ms.min(rem)
+    })
+}
+
+async fn wait_fifo_and_backoff(store: &SlotStore, ticket: Option<&FifoWaiterTicket>, pid: &ProviderId, key_alias: &str) {
+    let Some(t) = ticket else { return };
+    store.wait_until_fifo_head(t).await;
+    while let Some(until) = store.local_backoff_until(pid, key_alias) {
+        tokio::time::sleep_until(until).await;
+    }
+}
+
+fn decide_wait_step(store: &SlotStore, plan: &AcquirePlan<'_>, started: Instant, wait_attempt: usize) -> Result<ConcurrencyAdmitOutcome, &'static str> {
+    let active = store.active_count_for_key(plan.provider_id, plan.key_alias, plan.stale_ms);
+    v4_router_concurrency_admit_circuit()
+        .run(&DEFAULT_CONCURRENCY_ADMIT_POLICY, ConcurrencyAdmitInput {
+            max_in_flight: Some(plan.max_in_flight),
+            active_in_flight: active,
+            wait_until_slot: plan.wait_until_slot,
+            elapsed_wait_ms: started.elapsed().as_millis() as u64,
+            acquire_timeout_ms: plan.effective_timeout_ms,
+            wait_attempt,
+            backoff_ladder_ms: plan.ladder.clone(),
+        })
+        .map_err(|_| "CONCURRENCY_SLOT_BUSY")
+}
+
+async fn wait_for_slot_lease(store: &SlotStore, plan: &AcquirePlan<'_>) -> Result<SlotLeaseGuard, &'static str> {
+    let ticket = plan.wait_until_slot.then(|| store.enqueue_fifo_waiter(plan.provider_id, plan.key_alias));
+    let started = Instant::now();
+    let mut wait_attempt: usize = 0;
+    loop {
+        wait_fifo_and_backoff(store, ticket.as_ref(), plan.provider_id, plan.key_alias).await;
+        let slot_notified = store.slot_released_notified();
+        tokio::pin!(slot_notified);
+        if let Some(guard) = store.try_acquire_key(plan.provider_id, plan.key_alias, plan.max_in_flight, plan.stale_ms) {
+            return Ok(guard);
+        }
+        match decide_wait_step(store, plan, started, wait_attempt)? {
+            ConcurrencyAdmitOutcome::AcquireImmediate => continue,
+            ConcurrencyAdmitOutcome::WaitBackoff { wait_ms } => {
+                wait_attempt = wait_attempt.saturating_add(1);
+                tokio::select! {
+                    _ = slot_notified => {}
+                    _ = tokio::time::sleep(Duration::from_millis(wait_ms)) => {}
+                }
+            }
+            ConcurrencyAdmitOutcome::RejectBusyFailover => return Err("CONCURRENCY_SLOT_BUSY"),
+        }
     }
 }
 
@@ -375,150 +371,24 @@ pub async fn acquire_provider_slot_for_key(
     residence_deadline: Option<tokio::time::Instant>,
 ) -> Result<Option<SlotLeaseGuard>, &'static str> {
     let policy = provider_cfg.concurrency();
-    let Some(max_in_flight) = policy.max_in_flight() else {
-        return Ok(None);
-    };
-    let stale_ms = policy.stale_lease_ms();
-    let wait_until_slot = policy.wait_until_slot();
-    let ladder = policy.backoff_ladder_ms().to_vec();
-    let effective_timeout_ms = match residence_deadline {
-        Some(cap) => {
-            let rem = cap
-                .saturating_duration_since(tokio::time::Instant::now())
-                .as_millis() as u64;
-            policy.acquire_timeout_ms().min(rem)
-        }
-        None => policy.acquire_timeout_ms(),
-    };
-
+    let Some(max_in_flight) = policy.max_in_flight() else { return Ok(None) };
+    let (stale_ms, wait_until_slot) = (policy.stale_lease_ms(), policy.wait_until_slot());
     if !wait_until_slot && !allow_bounded_wait {
-        return match store.try_acquire_key(provider_id, key_alias, max_in_flight, stale_ms) {
-            Some(guard) => Ok(Some(guard)),
-            None => Err("CONCURRENCY_SLOT_BUSY_FAST"),
-        };
+        return store.try_acquire_key(provider_id, key_alias, max_in_flight, stale_ms).map(Some).ok_or("CONCURRENCY_SLOT_BUSY_FAST");
     }
-
-    let _ticket = wait_until_slot.then(|| store.enqueue_fifo_waiter(provider_id, key_alias));
-    let started = Instant::now();
-    let mut wait_attempt: usize = 0;
-    let circuit = v4_router_concurrency_admit_circuit();
-
-    loop {
-        if let Some(ref ticket) = _ticket {
-            store.wait_until_fifo_head(ticket).await;
-            while let Some(until) = store.local_backoff_until(provider_id, key_alias) {
-                tokio::time::sleep_until(until).await;
-            }
-        }
-
-        let slot_notified = store.slot_released_notified();
-        tokio::pin!(slot_notified);
-        if let Some(guard) = store.try_acquire_key(provider_id, key_alias, max_in_flight, stale_ms)
-        {
-            return Ok(Some(guard));
-        }
-
-        let active = store.active_count_for_key(provider_id, key_alias, stale_ms);
-        let elapsed_ms = started.elapsed().as_millis() as u64;
-        let decision = circuit
-            .run(
-                &DEFAULT_CONCURRENCY_ADMIT_POLICY,
-                ConcurrencyAdmitInput {
-                    max_in_flight: Some(max_in_flight),
-                    active_in_flight: active,
-                    wait_until_slot,
-                    elapsed_wait_ms: elapsed_ms,
-                    acquire_timeout_ms: effective_timeout_ms,
-                    wait_attempt,
-                    backoff_ladder_ms: ladder.clone(),
-                },
-            )
-            .map_err(|_| "CONCURRENCY_SLOT_BUSY")?;
-
-        match decision {
-            ConcurrencyAdmitOutcome::AcquireImmediate => continue,
-            ConcurrencyAdmitOutcome::WaitBackoff { wait_ms } => {
-                wait_attempt = wait_attempt.saturating_add(1);
-                tokio::select! {
-                    _ = slot_notified => {}
-                    _ = tokio::time::sleep(Duration::from_millis(wait_ms)) => {}
-                }
-            }
-            ConcurrencyAdmitOutcome::RejectBusyFailover => {
-                return Err("CONCURRENCY_SLOT_BUSY");
-            }
-        }
-    }
+    let plan = AcquirePlan {
+        provider_id, key_alias, max_in_flight, stale_ms, wait_until_slot,
+        effective_timeout_ms: effective_acquire_timeout_ms(policy.acquire_timeout_ms(), residence_deadline),
+        ladder: policy.backoff_ladder_ms().to_vec(),
+    };
+    wait_for_slot_lease(store, &plan).await.map(Some)
 }
 
 /// Backward-compatible wrapper acquiring on the default empty key alias with bounded wait.
-pub async fn acquire_provider_slot(
-    store: &SlotStore,
-    provider_cfg: &CompiledProvider,
-    provider_id: &ProviderId,
-) -> Result<Option<SlotLeaseGuard>, &'static str> {
+pub async fn acquire_provider_slot(store: &SlotStore, provider_cfg: &CompiledProvider, provider_id: &ProviderId) -> Result<Option<SlotLeaseGuard>, &'static str> {
     acquire_provider_slot_for_key(store, provider_cfg, provider_id, "", true, None).await
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn slot_store_enforces_per_key_cap_releases_on_drop_and_reclaims_stale() {
-        let store = SlotStore::new();
-        let pid = ProviderId::parse("omlx").expect("valid provider id");
-        let g1 = store.try_acquire_key(&pid, "k1", 2, 60_000).expect("slot 1");
-        let g2 = store.try_acquire_key(&pid, "k1", 2, 60_000).expect("slot 2");
-        let gk2 = store.try_acquire_key(&pid, "k2", 1, 60_000).expect("k2 isolated");
-        assert!(store.try_acquire_key(&pid, "k1", 2, 60_000).is_none());
-        assert_eq!(store.active_count_for_key(&pid, "k1", 60_000), 2);
-        assert_eq!(store.active_count(&pid, 60_000), 3);
-        assert_eq!(store.in_flight_snapshot(60_000), vec![("omlx".to_owned(), 3)]);
-        drop(g1);
-        drop(gk2);
-        assert_eq!(store.active_count_for_key(&pid, "k1", 60_000), 1);
-        assert_eq!(store.active_count(&pid, 60_000), 1);
-        drop(g2);
-
-        let _stale = store.try_acquire_key(&pid, "k1", 1, 1).expect("stale slot");
-        std::thread::sleep(Duration::from_millis(5));
-        assert_eq!(store.active_count_for_key(&pid, "k1", 1), 0);
-        assert!(store.try_acquire_key(&pid, "k1", 1, 1).is_some());
-    }
-
-    #[tokio::test]
-    async fn fifo_queue_promotes_on_drop_and_local_overload_escalates() {
-        let store = Arc::new(SlotStore::new());
-        let pid = ProviderId::parse("omlx").expect("valid provider id");
-        let t1 = store.enqueue_fifo_waiter(&pid, "default");
-        let t2 = store.enqueue_fifo_waiter(&pid, "default");
-        assert!(store.is_fifo_head(&t1));
-        assert!(!store.is_fifo_head(&t2));
-        assert!(store.is_blocked_for_selection(&pid, "default", Some(4), 60_000));
-
-        let waiter = tokio::spawn({
-            let s = Arc::clone(&store);
-            let p = pid.clone();
-            async move {
-                s.wait_until_fifo_head(&t2).await;
-                assert!(s.is_fifo_head(&t2));
-                p
-            }
-        });
-        tokio::time::sleep(Duration::from_millis(15)).await;
-        drop(t1);
-        tokio::time::timeout(Duration::from_secs(1), waiter)
-            .await
-            .expect("head drop promotes t2")
-            .unwrap();
-
-        let (o1, d1) = store.record_local_overload(&pid, "default", &[25, 50]);
-        let (o2, d2) = store.record_local_overload(&pid, "default", &[25, 50]);
-        assert_eq!((o1, d1), (1, Duration::from_millis(25)));
-        assert_eq!((o2, d2), (2, Duration::from_millis(50)));
-        assert!(store.local_backoff_until(&pid, "default").is_some());
-        store.record_local_success(&pid, "default");
-        assert!(store.local_backoff_until(&pid, "default").is_none());
-    }
-}
+#[path = "slot_store_tests.rs"]
+mod slot_store_tests;

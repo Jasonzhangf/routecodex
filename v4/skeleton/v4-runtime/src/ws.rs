@@ -8,9 +8,10 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::response::Response;
 use serde_json::{json, Value};
+use tokio::sync::mpsc;
 use v4_ontology::sealed::SealedState;
 use v4_ontology::states::{WsSessionEvent, WsSessionState, WS_SESSION_TRANSITIONS};
-use v4_protocol::{format_sse_frame, WireProtocol};
+use v4_protocol::{format_sse_frame, SseFrame, WireProtocol};
 
 use crate::driver::{handle_proxy_request, AppState, DriverOutcome};
 
@@ -18,7 +19,6 @@ fn step_ws(
     state: SealedState<WsSessionState>,
     event: WsSessionEvent,
 ) -> Result<SealedState<WsSessionState>, &'static str> {
-    // `SealedState::advance` delegates strictly to `fsm::transition_reduce`.
     state
         .advance(WS_SESSION_TRANSITIONS, event)
         .map(|(next, _)| next)
@@ -26,7 +26,25 @@ fn step_ws(
 
 fn close_session(state: SealedState<WsSessionState>) {
     if let Ok(closing) = step_ws(state, WsSessionEvent::BeginClose) {
-        let _ = step_ws(closing, WsSessionEvent::CloseComplete);
+        if let Err(err) = step_ws(closing, WsSessionEvent::CloseComplete) {
+            tracing::debug!(%err, "ws close completion transition ignored");
+        }
+    }
+}
+
+async fn send_ws_close_frame(socket: &mut WebSocket, code: u16, reason: &'static str) {
+    let frame = CloseFrame {
+        code,
+        reason: reason.into(),
+    };
+    if let Err(err) = socket.send(Message::Close(Some(frame))).await {
+        tracing::debug!(%err, "ws close frame send failed");
+    }
+}
+
+async fn finalize_ws_socket(socket: WebSocket) {
+    if let Err(err) = socket.close().await {
+        tracing::debug!(%err, "ws socket close failed");
     }
 }
 
@@ -36,6 +54,39 @@ pub async fn get_responses_ws(
     State(state): State<Arc<AppState>>,
 ) -> Response {
     ws.on_upgrade(move |socket| handle_ws_session(socket, state))
+}
+
+async fn send_ws_sse_frames(socket: &mut WebSocket, frames: &[SseFrame]) -> Result<(), String> {
+    for frame in frames {
+        socket
+            .send(Message::Text(format_sse_frame(frame)))
+            .await
+            .map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
+async fn send_ws_stream(
+    socket: &mut WebSocket,
+    initial_chunks: Vec<Vec<u8>>,
+    mut rx: mpsc::Receiver<Result<Vec<u8>, std::io::Error>>,
+) -> Result<(), String> {
+    for chunk in initial_chunks {
+        let text = String::from_utf8_lossy(&chunk).into_owned();
+        socket
+            .send(Message::Text(text))
+            .await
+            .map_err(|err| err.to_string())?;
+    }
+    while let Some(item) = rx.recv().await {
+        let chunk = item.map_err(|err| err.to_string())?;
+        let text = String::from_utf8_lossy(&chunk).into_owned();
+        socket
+            .send(Message::Text(text))
+            .await
+            .map_err(|err| err.to_string())?;
+    }
+    Ok(())
 }
 
 async fn dispatch_ws_turn(
@@ -60,38 +111,55 @@ async fn dispatch_ws_turn(
             .send(Message::Text(body.to_string()))
             .await
             .map_err(|err| err.to_string()),
-        DriverOutcome::Sse(frames) => {
-            for frame in &frames {
-                socket
-                    .send(Message::Text(format_sse_frame(frame)))
-                    .await
-                    .map_err(|err| err.to_string())?;
-            }
-            Ok(())
-        }
+        DriverOutcome::Sse(frames) => send_ws_sse_frames(socket, &frames).await,
         DriverOutcome::StreamingSse {
-            initial_chunks,
-            mut rx,
-            ..
-        } => {
-            for chunk in initial_chunks {
-                let text = String::from_utf8_lossy(&chunk).into_owned();
-                socket
-                    .send(Message::Text(text))
-                    .await
-                    .map_err(|err| err.to_string())?;
-            }
-            while let Some(item) = rx.recv().await {
-                let chunk = item.map_err(|err| err.to_string())?;
-                let text = String::from_utf8_lossy(&chunk).into_owned();
-                socket
-                    .send(Message::Text(text))
-                    .await
-                    .map_err(|err| err.to_string())?;
-            }
-            Ok(())
-        }
+            initial_chunks, rx, ..
+        } => send_ws_stream(socket, initial_chunks, rx).await,
         DriverOutcome::TransportAbort { reason } => Err(reason),
+    }
+}
+
+enum WsTextStep {
+    Continue(SealedState<WsSessionState>),
+    Break(SealedState<WsSessionState>),
+    Closed,
+}
+
+async fn handle_ws_text_frame(
+    socket: &mut WebSocket,
+    state: &Arc<AppState>,
+    session: SealedState<WsSessionState>,
+    text: &str,
+) -> WsTextStep {
+    let Ok(req_body) = serde_json::from_str::<Value>(text) else {
+        let err_payload = json!({
+            "type": "error",
+            "error": { "code": "INVALID_JSON", "message": "expected JSON object frame" }
+        });
+        return match socket.send(Message::Text(err_payload.to_string())).await {
+            Ok(()) => WsTextStep::Continue(session),
+            Err(_) => WsTextStep::Break(session),
+        };
+    };
+    let in_flight = match step_ws(session, WsSessionEvent::BeginTurn) {
+        Ok(next) => next,
+        Err(err) => {
+            tracing::warn!(%err, "ws begin turn transition rejected");
+            return WsTextStep::Closed;
+        }
+    };
+    if let Err(reason) = dispatch_ws_turn(socket, state.clone(), req_body).await {
+        tracing::warn!(%reason, "ws turn aborted; closing session");
+        close_session(in_flight);
+        send_ws_close_frame(socket, 1011, "upstream_aborted").await;
+        return WsTextStep::Closed;
+    }
+    match step_ws(in_flight, WsSessionEvent::EndTurn) {
+        Ok(open) => WsTextStep::Continue(open),
+        Err(err) => {
+            tracing::warn!(%err, "ws end turn transition rejected");
+            WsTextStep::Closed
+        }
     }
 }
 
@@ -107,57 +175,16 @@ async fn handle_ws_session(mut socket: WebSocket, state: Arc<AppState>) {
         }
     };
 
-    while let Some(frame) = socket.recv().await {
-        let msg = match frame {
-            Ok(msg) => msg,
-            Err(_) => break,
-        };
+    while let Some(Ok(msg)) = socket.recv().await {
         match msg {
-            Message::Text(text) => {
-                let Ok(req_body) = serde_json::from_str::<Value>(&text) else {
-                    let err_payload = json!({
-                        "type": "error",
-                        "error": { "code": "INVALID_JSON", "message": "expected JSON object frame" }
-                    });
-                    if socket
-                        .send(Message::Text(err_payload.to_string()))
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                    continue;
-                };
-
-                session = match step_ws(session, WsSessionEvent::BeginTurn) {
-                    Ok(in_flight) => in_flight,
-                    Err(err) => {
-                        tracing::warn!(%err, "ws begin turn transition rejected");
-                        return;
-                    }
-                };
-
-                let turn_result = dispatch_ws_turn(&mut socket, state.clone(), req_body).await;
-                if let Err(reason) = turn_result {
-                    tracing::warn!(%reason, "ws turn aborted; closing session");
-                    close_session(session);
-                    let _ = socket
-                        .send(Message::Close(Some(CloseFrame {
-                            code: 1011,
-                            reason: "upstream_aborted".into(),
-                        })))
-                        .await;
-                    return;
+            Message::Text(text) => match handle_ws_text_frame(&mut socket, &state, session, &text).await {
+                WsTextStep::Continue(next) => session = next,
+                WsTextStep::Break(cur) => {
+                    session = cur;
+                    break;
                 }
-
-                session = match step_ws(session, WsSessionEvent::EndTurn) {
-                    Ok(open) => open,
-                    Err(err) => {
-                        tracing::warn!(%err, "ws end turn transition rejected");
-                        return;
-                    }
-                };
-            }
+                WsTextStep::Closed => return,
+            },
             Message::Ping(payload) => {
                 if socket.send(Message::Pong(payload)).await.is_err() {
                     break;
@@ -169,5 +196,5 @@ async fn handle_ws_session(mut socket: WebSocket, state: Arc<AppState>) {
     }
 
     close_session(session);
-    let _ = socket.close().await;
+    finalize_ws_socket(socket).await;
 }
