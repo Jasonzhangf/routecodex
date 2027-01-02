@@ -2,7 +2,12 @@
 #[cfg(test)]
 mod tests {
     use super::super::*;
-    use v4_config::{v4_config_publish_circuit, ConfigRawSource, V4ConfigPublishColdPolicy};
+    use pipeline_runtime::ontology::CompositeChip;
+    use serde_json::json;
+    use v4_config::{
+        v4_config_publish_circuit, ConfigManifest, ConfigRawSource, V4ConfigPublishColdPolicy,
+    };
+    use v4_router::HealthStore;
 
     fn compile_manifest(toml: &str) -> ConfigManifest {
         v4_config_publish_circuit()
