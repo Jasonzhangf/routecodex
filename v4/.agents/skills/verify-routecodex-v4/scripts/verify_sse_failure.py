@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Public-entry BUG-0053/0054 replay; loopback only, no provider credentials."""
+import argparse
+import http.client
+import json
+import os
+import pathlib
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+from contextlib import ExitStack
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+class Upstream(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *_args):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.requests.append(body)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
+        if self.server.mode == "truncated":
+            self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        if self.server.mode == "truncated":
+            self.wfile.write(b"20\r\ndata: {")
+            self.wfile.flush()
+            self.close_connection = True
+            return
+        self.wfile.write(b": upstream keepalive\n\n")
+        self.wfile.flush()
+        time.sleep(0.4)
+        self.wfile.write(b'event: error\ndata: {"type":"error","error":{"type":"rate_limit_error","message":"synthetic busy"}}\n\n')
+        self.wfile.flush()
+        self.close_connection = True
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--binary", required=True)
+    parser.add_argument("--output", required=True)
+    parser.add_argument("--stream", choices=("true", "false"), default="true")
+    parser.add_argument("--mode", choices=("error", "truncated"), default="error")
+    args = parser.parse_args()
+    output = pathlib.Path(args.output).resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    binary = str(pathlib.Path(args.binary).resolve())
+    scratch_root = pathlib.Path(__file__).resolve().parents[5] / "build-control/temp"
+    scratch_root.mkdir(parents=True, exist_ok=True)
+    observations = []
+    with tempfile.TemporaryDirectory(prefix="bug0053-0054-", dir=scratch_root) as directory, ExitStack() as resources:
+        scratch = pathlib.Path(directory)
+        home = scratch / "home"
+        home.mkdir()
+        port = free_port()
+        upstream = resources.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Upstream))
+        upstream.requests = []
+        upstream.mode = args.mode
+        thread = threading.Thread(target=upstream.serve_forever)
+        thread.start()
+        resources.callback(thread.join)
+        resources.callback(upstream.shutdown)
+        cfg = scratch / "config.toml"
+        cfg.write_text(f'''version = 2
+[providers.synthetic]
+protocol = "openai-responses"
+base_url = "http://127.0.0.1:{upstream.server_port}/v1"
+models = ["m1"]
+[providers.synthetic.responses]
+streaming = "always"
+[servers.test]
+enabled = true
+bind = "127.0.0.1"
+port = {port}
+endpoints = ["openai-responses"]
+[servers.test.routes.default]
+tiers = [[{{ provider = "synthetic", model = "m1" }}]]
+''')
+        env = dict(os.environ, HOME=str(home), TMPDIR=str(scratch))
+        process = None
+        try:
+            with (output / "server.log").open("w") as log:
+                process = subprocess.Popen([binary, "server", "serve", "-c", str(cfg)], env=env, stdout=log, stderr=log)
+                for _ in range(100):
+                    if process.poll() is not None:
+                        raise RuntimeError("isolated server exited")
+                    try:
+                        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+                        conn.request("GET", "/health")
+                        ready = conn.getresponse().status == 200
+                        conn.close()
+                        if ready:
+                            break
+                    except OSError:
+                        pass
+                    time.sleep(0.1)
+                else:
+                    raise RuntimeError("isolated server did not become ready")
+                for streaming in (args.stream == "true",) * (2 if args.mode == "truncated" else 1):
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                    started = time.monotonic()
+                    record = {"stream": streaming}
+                    try:
+                        conn.request("POST", "/v1/responses", json.dumps({"model": "m1", "input": "probe", "stream": streaming}), {"Content-Type": "application/json"})
+                        response = conn.getresponse()
+                        record.update(status=response.status, body=response.read().decode())
+                    except http.client.RemoteDisconnected:
+                        record["transport"] = "abort-before-headers"
+                    finally:
+                        record["elapsed_ms"] = round((time.monotonic() - started) * 1000)
+                        conn.close()
+                    observations.append(record)
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+                try:
+                    conn.request("GET", "/_routecodex/inspect")
+                    inspect = json.loads(conn.getresponse().read())
+                    (output / "inspect.json").write_text(json.dumps(inspect, indent=2))
+                finally:
+                    conn.close()
+                process.terminate()
+                process.wait(timeout=10)
+        finally:
+            if process is not None and process.poll() is None:
+                process.terminate()
+                process.wait(timeout=10)
+        (output / "observations.json").write_text(json.dumps({"client": observations, "upstream_requests": upstream.requests}, indent=2))
+    assert all(row.get("transport") == "abort-before-headers" for row in observations), observations
+    if args.mode == "truncated":
+        assert len(upstream.requests) == 1, upstream.requests
+        assert "CoolingDown" in json.dumps(inspect), inspect
+        print("PASS: terminal truncated chunk cools provider; next request skips it")
+        return
+    log = (output / "server.log").read_text()
+    failed = [json.loads(line[line.index('{'):]) for line in log.splitlines() if '"event":"failed"' in line and '{' in line]
+    assert len(failed) == 1, failed
+    assert len(upstream.requests) == 1, upstream.requests
+    assert "EMPTY_MODEL_RESPONSE" not in log and "refill" not in log.lower(), log
+    assert all("rate_limit_error" in row.get("error_hint", "") for row in failed), failed
+    print("PASS: streaming/non-streaming abort before headers; internal rate_limit_error retained")
+
+
+if __name__ == "__main__":
+    main()

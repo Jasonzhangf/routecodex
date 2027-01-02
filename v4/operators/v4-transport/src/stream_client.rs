@@ -247,27 +247,10 @@ pub fn extract_terminal_sse_error(event_name: Option<&str>, chunk: &Value) -> Op
         .and_then(|r| r.get("status"))
         .and_then(Value::as_str)
         == Some("failed");
-    if ev != "response.failed" && ev != "error" && !resp_failed {
+    if ev != "response.failed" && ev != "error" && event_name != Some("error") && !resp_failed {
         return None;
     }
-    let err_obj = chunk
-        .get("response")
-        .and_then(|r| r.get("error"))
-        .or_else(|| chunk.get("error"));
-    if let Some(obj) = err_obj.and_then(Value::as_object) {
-        let code = obj.get("code").and_then(Value::as_str).filter(|s| !s.trim().is_empty());
-        let msg = obj.get("message").and_then(Value::as_str).filter(|s| !s.trim().is_empty());
-        return match (code, msg) {
-            (Some(c), Some(m)) => Some(format!("code={c} message={m}")),
-            (None, Some(m)) => Some(m.to_owned()),
-            (Some(c), None) => Some(format!("code={c}")),
-            (None, None) => Some("UPSTREAM_SSE_FAILED".to_owned()),
-        };
-    }
-    if let Some(msg) = chunk.get("message").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
-        return Some(msg.to_owned());
-    }
-    Some("UPSTREAM_SSE_FAILED".to_owned())
+    Some(chunk.get("response").unwrap_or(chunk).to_string())
 }
 
 fn is_deliverable_responses_event(ev: &str, chunk: &Value) -> bool {
