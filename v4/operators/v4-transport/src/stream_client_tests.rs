@@ -558,4 +558,36 @@ mod tests {
             }
         }
     }
+
+    #[tokio::test]
+    async fn commit_on_sse_headers_returns_immediately_before_body_arrives() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").await;
+                let _ = sock.flush().await;
+                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                let chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"LOCAL_OK\"}}]}\n\n";
+                let _ = sock.write_all(format!("{:x}\r\n{chunk}\r\n0\r\n\r\n", chunk.len()).as_bytes()).await;
+            }
+        });
+        let req = ProviderWireRequest {
+            base_url: format!("http://{addr}"), path: "/v1/responses".to_owned(), api_key: String::new(),
+            auth_scheme: UpstreamAuthScheme::Bearer, body: serde_json::json!({ "model": "m", "stream": true }),
+            timeout_ms: 2000, sse_first_frame_timeout_ms: 1000, headers: Vec::new(),
+        };
+        let t0 = std::time::Instant::now();
+        match execute_streaming_attempt_with_options(mint_test_dispatch_auth("local_hdr", "att-6"), req, None, true).await {
+            ProviderAttemptOutcome::StreamingSuccess { mut rx, .. } => {
+                assert!(t0.elapsed() < std::time::Duration::from_millis(100));
+                let first = String::from_utf8_lossy(&rx.recv().await.expect("chunk").expect("ok")).into_owned();
+                assert!(first.contains("LOCAL_OK"), "{first}");
+            }
+            other => panic!("expected StreamingSuccess, got {other:?}"),
+        }
+    }
 }

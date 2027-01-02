@@ -352,26 +352,21 @@ async fn run_pre_commit_loop(
 }
 
 /// Execute one upstream provider POST attempt with incremental SSE passthrough streaming.
-pub async fn execute_streaming_attempt(
-    auth: DispatchAuth,
-    req: ProviderWireRequest,
-) -> ProviderAttemptOutcome {
-    execute_streaming_attempt_inner(auth, req, None).await
+pub async fn execute_streaming_attempt(auth: DispatchAuth, req: ProviderWireRequest) -> ProviderAttemptOutcome {
+    execute_streaming_attempt_with_options(auth, req, None, false).await
 }
 
 /// Execute one upstream provider POST attempt with incremental cross-protocol SSE translation.
 pub async fn execute_streaming_attempt_with_translator(
-    auth: DispatchAuth,
-    req: ProviderWireRequest,
-    translator: Box<dyn SseLineTranslator>,
+    auth: DispatchAuth, req: ProviderWireRequest, translator: Box<dyn SseLineTranslator>,
 ) -> ProviderAttemptOutcome {
-    execute_streaming_attempt_inner(auth, req, Some(translator)).await
+    execute_streaming_attempt_with_options(auth, req, Some(translator), false).await
 }
 
-async fn execute_streaming_attempt_inner(
-    auth: DispatchAuth,
-    req: ProviderWireRequest,
-    translator: Option<Box<dyn SseLineTranslator>>,
+/// Execute one upstream streaming attempt with optional immediate commit on HTTP 200 SSE headers.
+pub async fn execute_streaming_attempt_with_options(
+    auth: DispatchAuth, req: ProviderWireRequest,
+    translator: Option<Box<dyn SseLineTranslator>>, commit_on_sse_headers: bool,
 ) -> ProviderAttemptOutcome {
     let (state, request) = match build_and_prepare_attempt(auth, &req) {
         Ok(pair) => pair,
@@ -386,15 +381,12 @@ async fn execute_streaming_attempt_inner(
     };
     let status = resp.status().as_u16();
     let is_sse = is_sse_response(&resp);
-    if !(200..300).contains(&status) {
-        return handle_http_error(state, status, resp).await;
-    }
-    if !is_sse {
-        return handle_non_sse_success(state, status, resp).await;
-    }
+    if !(200..300).contains(&status) { return handle_http_error(state, status, resp).await; }
+    if !is_sse { return handle_non_sse_success(state, status, resp).await; }
     let is_resp = translator.as_ref().map_or_else(|| req.path.contains("/responses"), |t| t.is_responses_output());
-    let max_deadline = now + Duration::from_millis(pre_commit_cap_ms(first_frame_ms, req.timeout_ms.max(100)));
     let stream = resp.bytes_stream().map(|res| res.map(|b| b.to_vec()));
     let buf = PreCommitBuffer::new(Box::pin(stream), translator, is_resp);
+    if commit_on_sse_headers { return commit_streaming_outcome(state, status, buf); }
+    let max_deadline = now + Duration::from_millis(pre_commit_cap_ms(first_frame_ms, req.timeout_ms.max(100)));
     run_pre_commit_loop(state, status, first_frame_ms, max_deadline, buf).await
 }

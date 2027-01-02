@@ -99,6 +99,7 @@ pub struct CompiledProvider {
     interfaces: BTreeMap<String, CompiledInterface>,
     capabilities: Vec<String>,
     headers: Vec<(String, String)>,
+    is_local: bool,
     timeout_ms: u64,
     sse_first_frame_timeout_ms: u64,
     concurrency: CompiledConcurrencyPolicy,
@@ -122,6 +123,7 @@ impl CompiledProvider {
     pub fn interfaces(&self) -> &BTreeMap<String, CompiledInterface> { &self.interfaces }
     pub fn capabilities(&self) -> &[String] { &self.capabilities }
     pub fn headers(&self) -> &[(String, String)] { &self.headers }
+    pub fn is_local(&self) -> bool { self.is_local }
     pub fn timeout_ms(&self) -> u64 { self.timeout_ms }
     pub fn sse_first_frame_timeout_ms(&self) -> u64 { self.sse_first_frame_timeout_ms }
     pub fn concurrency(&self) -> &CompiledConcurrencyPolicy { &self.concurrency }
@@ -181,12 +183,15 @@ fn compile_interface(
 fn compile_concurrency_policy(
     provider_name: &str,
     raw: Option<&RawConcurrencyConfig>,
+    is_local: bool,
+    timeout_ms: u64,
 ) -> Result<CompiledConcurrencyPolicy, ConfigError> {
+    let default_stale = mux::mux2(is_local, DEFAULT_STALE_LEASE_MS.max(timeout_ms), DEFAULT_STALE_LEASE_MS);
     let default_policy = CompiledConcurrencyPolicy {
         max_in_flight: None,
         acquire_timeout_ms: DEFAULT_ACQUIRE_TIMEOUT_MS,
-        stale_lease_ms: DEFAULT_STALE_LEASE_MS,
-        wait_until_slot: false,
+        stale_lease_ms: default_stale,
+        wait_until_slot: is_local,
         backoff_ladder_ms: Vec::new(),
     };
     mux::mux_opt_lazy(
@@ -200,21 +205,14 @@ fn compile_concurrency_policy(
             let invalid = logic::or(max_is_zero, ladder_has_zero);
             let raw_acquire = cfg.acquire_timeout_ms.unwrap_or(0);
             let raw_stale = cfg.stale_lease_ms.unwrap_or(0);
-            let acquire_timeout_ms = mux::mux2(
-                cmp::gt(raw_acquire, 0),
-                raw_acquire,
-                DEFAULT_ACQUIRE_TIMEOUT_MS,
-            );
-            let stale_lease_ms = mux::mux2(
-                cmp::gt(raw_stale, 0),
-                raw_stale,
-                DEFAULT_STALE_LEASE_MS,
-            );
+            let acquire_timeout_ms = mux::mux2(cmp::gt(raw_acquire, 0), raw_acquire, DEFAULT_ACQUIRE_TIMEOUT_MS);
+            let base_stale = mux::mux2(cmp::gt(raw_stale, 0), raw_stale, DEFAULT_STALE_LEASE_MS);
+            let stale_lease_ms = mux::mux2(is_local, base_stale.max(timeout_ms), base_stale);
             let compiled = CompiledConcurrencyPolicy {
                 max_in_flight: cfg.max_in_flight,
                 acquire_timeout_ms,
                 stale_lease_ms,
-                wait_until_slot: cfg.wait_until_slot.unwrap_or(false),
+                wait_until_slot: cfg.wait_until_slot.unwrap_or(is_local),
                 backoff_ladder_ms: cfg.backoff_ladder_ms.clone(),
             };
             mux::mux2_owned(
@@ -361,7 +359,9 @@ pub(crate) fn compile_provider(
                 .collect()
         })
         .unwrap_or_default();
-    let concurrency = compile_concurrency_policy(name, raw.concurrency.as_ref())?;
+    let is_local = raw.local.unwrap_or(false);
+    let timeout_ms = raw.timeout.unwrap_or(0);
+    let concurrency = compile_concurrency_policy(name, raw.concurrency.as_ref(), is_local, timeout_ms)?;
     let account_rotation = compile_account_rotation(
         name,
         raw.v3.as_ref().and_then(|v3| v3.account_rotation.as_ref()),
@@ -377,7 +377,8 @@ pub(crate) fn compile_provider(
         interfaces,
         capabilities: meta.capabilities,
         headers,
-        timeout_ms: raw.timeout.unwrap_or(0),
+        is_local,
+        timeout_ms,
         sse_first_frame_timeout_ms: raw.sse_first_frame_timeout_ms.unwrap_or(0),
         concurrency,
         upstream_stream_mode,
