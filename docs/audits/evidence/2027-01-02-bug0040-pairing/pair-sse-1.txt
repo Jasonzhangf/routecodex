@@ -1,0 +1,54 @@
+event: response.created
+data: {"response":{"id":"chatcmpl-fd25da98","model":"Qwen4-35B-A3B-oQ8e-mtp","object":"response","output":[],"status":"in_progress"},"type":"response.created"}
+
+event: response.in_progress
+data: {"response":{"id":"chatcmpl-fd25da98","model":"Qwen4-35B-A3B-oQ8e-mtp","object":"response","output":[],"status":"in_progress"},"type":"response.in_progress"}
+
+event: response.output_item.added
+data: {"item":{"id":"rs_chatcmpl-fd25da98_0","status":"in_progress","summary":[],"type":"reasoning"},"output_index":0,"type":"response.output_item.added"}
+
+event: response.reasoning_summary_part.added
+data: {"item_id":"rs_chatcmpl-fd25da98_0","output_index":0,"part":{"text":"","type":"summary_text"},"summary_index":0,"type":"response.reasoning_summary_part.added"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":"The","item_id":"rs_chatcmpl-fd25da98_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":" user asks in Chinese: \"Answer in one sentence:","item_id":"rs_chatcmpl-fd25da98_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":" what does 1+1 equal?\" Simple answer: 1+1 equals","item_id":"rs_chatcmpl-fd25da98_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":" 2.\n\nOne sentence answer.","item_id":"rs_chatcmpl-fd25da98_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.done
+data: {"item_id":"rs_chatcmpl-fd25da98_0","output_index":0,"summary_index":0,"text":"The user asks in Chinese: \"Answer in one sentence: what does 1+1 equal?\" Simple answer: 1+1 equals 2.\n\nOne sentence answer.","type":"response.reasoning_summary_text.done"}
+
+event: response.reasoning_summary_part.done
+data: {"item_id":"rs_chatcmpl-fd25da98_0","output_index":0,"part":{"text":"The user asks in Chinese: \"Answer in one sentence: what does 1+1 equal?\" Simple answer: 1+1 equals 2.\n\nOne sentence answer.","type":"summary_text"},"summary_index":0,"type":"response.reasoning_summary_part.done"}
+
+event: response.output_item.done
+data: {"item":{"id":"rs_chatcmpl-fd25da98_0","status":"completed","summary":[{"text":"The user asks in Chinese: \"Answer in one sentence: what does 1+1 equal?\" Simple answer: 1+1 equals 2.\n\nOne sentence answer.","type":"summary_text"}],"type":"reasoning"},"output_index":0,"type":"response.output_item.done"}
+
+event: response.output_item.added
+data: {"item":{"content":[],"id":"msg_chatcmpl-fd25da98_1","role":"assistant","status":"in_progress","type":"message"},"output_index":1,"type":"response.output_item.added"}
+
+event: response.content_part.added
+data: {"content_index":0,"item_id":"msg_chatcmpl-fd25da98_1","output_index":1,"part":{"annotations":[],"text":"","type":"output_text"},"type":"response.content_part.added"}
+
+event: response.output_text.delta
+data: {"content_index":0,"delta":"1+1等于2。","item_id":"msg_chatcmpl-fd25da98_1","output_index":1,"type":"response.output_text.delta"}
+
+event: response.output_text.done
+data: {"content_index":0,"item_id":"msg_chatcmpl-fd25da98_1","output_index":1,"text":"1+1等于2。","type":"response.output_text.done"}
+
+event: response.content_part.done
+data: {"content_index":0,"item_id":"msg_chatcmpl-fd25da98_1","output_index":1,"part":{"annotations":[],"text":"1+1等于2。","type":"output_text"},"type":"response.content_part.done"}
+
+event: response.output_item.done
+data: {"item":{"content":[{"annotations":[],"text":"1+1等于2。","type":"output_text"}],"id":"msg_chatcmpl-fd25da98_1","role":"assistant","status":"completed","type":"message"},"output_index":1,"type":"response.output_item.done"}
+
+event: response.completed
+data: {"response":{"id":"chatcmpl-fd25da98","model":"Qwen4-35B-A3B-oQ8e-mtp","object":"response","output":[{"id":"rs_chatcmpl-fd25da98_0","status":"completed","summary":[{"text":"The user asks in Chinese: \"Answer in one sentence: what does 1+1 equal?\" Simple answer: 1+1 equals 2.\n\nOne sentence answer.","type":"summary_text"}],"type":"reasoning"},{"content":[{"annotations":[],"text":"1+1等于2。","type":"output_text"}],"id":"msg_chatcmpl-fd25da98_1","role":"assistant","status":"completed","type":"message"}],"status":"completed"},"type":"response.completed"}
+

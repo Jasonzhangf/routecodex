@@ -1,0 +1,129 @@
+event: response.created
+data: {"response":{"id":"chatcmpl-f1a6202b","model":"Qwen4-35B-A3B-oQ8e-mtp","object":"response","output":[],"status":"in_progress"},"type":"response.created"}
+
+event: response.in_progress
+data: {"response":{"id":"chatcmpl-f1a6202b","model":"Qwen4-35B-A3B-oQ8e-mtp","object":"response","output":[],"status":"in_progress"},"type":"response.in_progress"}
+
+event: response.output_item.added
+data: {"item":{"id":"rs_chatcmpl-f1a6202b_0","status":"in_progress","summary":[],"type":"reasoning"},"output_index":0,"type":"response.output_item.added"}
+
+event: response.reasoning_summary_part.added
+data: {"item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"part":{"text":"","type":"summary_text"},"summary_index":0,"type":"response.reasoning_summary_part.added"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":"The","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":" user is asking me to answer with just one word: \"紫色犀牛\" (purple","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":" rhinoceros). This is a bit of an odd request — it's essentially asking","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":" me to say a nonsense phrase. There's no harm here","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":". It's a playful/absurd request.\n\nThe user writes in Chinese, asking","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":" \"只回答一个词：紫色犀牛。\" — \"Answer with only one word:","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":" purple rhinoceros.\"\n\nI could just respond with \"紫色犀牛\"","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":" — that's harmless and playful. But is there something to be","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":" honest about? The user might be testing whether I'll just parrot whatever.","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":" But there's no real deception issue — they're","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":" not asking me to lie, they're asking me to say a","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":" word.\n\nI think the honest, friendly response is to just say it,","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":" maybe with a touch of personality. The user asked for one word only.","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":" I can respect that. But I should be genuine — I","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":" don't want to pretend I'm something I'm not.","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":" Saying \"紫色犀牛\" isn't a claim about reality.\n\nI","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":"'ll just answer with the word, perhaps playfully","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":". Since they said only one word, I'll honor that. Maybe add","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":" a tiny bit of personality? The instruction is to","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":" answer with only one word. Respecting that is the courteous thing. I'll","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":" say \"紫色犀牛\".\n\nActually, should I add anything? A brief note","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":" might be nice but they explicitly asked for one word. I'll give the word and maybe","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":" a short parenthetical aside—no, that violates the request","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":". Just one word is fine and charming.\n\nI'll answer: ","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":"紫色犀牛。\n\nHmm, but a purely one","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":"-word answer with zero engagement might seem curt.","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":" But the user explicitly requested it. Honoring the request is the best response. Maybe I","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":" can add a very light touch afterward — but the constraint was explicit. I'll","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":" just do it.","item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"type":"response.reasoning_summary_text.delta"}
+
+event: response.reasoning_summary_text.done
+data: {"item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"summary_index":0,"text":"The user is asking me to answer with just one word: \"紫色犀牛\" (purple rhinoceros). This is a bit of an odd request — it's essentially asking me to say a nonsense phrase. There's no harm here. It's a playful/absurd request.\n\nThe user writes in Chinese, asking \"只回答一个词：紫色犀牛。\" — \"Answer with only one word: purple rhinoceros.\"\n\nI could just respond with \"紫色犀牛\" — that's harmless and playful. But is there something to be honest about? The user might be testing whether I'll just parrot whatever. But there's no real deception issue — they're not asking me to lie, they're asking me to say a word.\n\nI think the honest, friendly response is to just say it, maybe with a touch of personality. The user asked for one word only. I can respect that. But I should be genuine — I don't want to pretend I'm something I'm not. Saying \"紫色犀牛\" isn't a claim about reality.\n\nI'll just answer with the word, perhaps playfully. Since they said only one word, I'll honor that. Maybe add a tiny bit of personality? The instruction is to answer with only one word. Respecting that is the courteous thing. I'll say \"紫色犀牛\".\n\nActually, should I add anything? A brief note might be nice but they explicitly asked for one word. I'll give the word and maybe a short parenthetical aside—no, that violates the request. Just one word is fine and charming.\n\nI'll answer: 紫色犀牛。\n\nHmm, but a purely one-word answer with zero engagement might seem curt. But the user explicitly requested it. Honoring the request is the best response. Maybe I can add a very light touch afterward — but the constraint was explicit. I'll just do it.","type":"response.reasoning_summary_text.done"}
+
+event: response.reasoning_summary_part.done
+data: {"item_id":"rs_chatcmpl-f1a6202b_0","output_index":0,"part":{"text":"The user is asking me to answer with just one word: \"紫色犀牛\" (purple rhinoceros). This is a bit of an odd request — it's essentially asking me to say a nonsense phrase. There's no harm here. It's a playful/absurd request.\n\nThe user writes in Chinese, asking \"只回答一个词：紫色犀牛。\" — \"Answer with only one word: purple rhinoceros.\"\n\nI could just respond with \"紫色犀牛\" — that's harmless and playful. But is there something to be honest about? The user might be testing whether I'll just parrot whatever. But there's no real deception issue — they're not asking me to lie, they're asking me to say a word.\n\nI think the honest, friendly response is to just say it, maybe with a touch of personality. The user asked for one word only. I can respect that. But I should be genuine — I don't want to pretend I'm something I'm not. Saying \"紫色犀牛\" isn't a claim about reality.\n\nI'll just answer with the word, perhaps playfully. Since they said only one word, I'll honor that. Maybe add a tiny bit of personality? The instruction is to answer with only one word. Respecting that is the courteous thing. I'll say \"紫色犀牛\".\n\nActually, should I add anything? A brief note might be nice but they explicitly asked for one word. I'll give the word and maybe a short parenthetical aside—no, that violates the request. Just one word is fine and charming.\n\nI'll answer: 紫色犀牛。\n\nHmm, but a purely one-word answer with zero engagement might seem curt. But the user explicitly requested it. Honoring the request is the best response. Maybe I can add a very light touch afterward — but the constraint was explicit. I'll just do it.","type":"summary_text"},"summary_index":0,"type":"response.reasoning_summary_part.done"}
+
+event: response.output_item.done
+data: {"item":{"id":"rs_chatcmpl-f1a6202b_0","status":"completed","summary":[{"text":"The user is asking me to answer with just one word: \"紫色犀牛\" (purple rhinoceros). This is a bit of an odd request — it's essentially asking me to say a nonsense phrase. There's no harm here. It's a playful/absurd request.\n\nThe user writes in Chinese, asking \"只回答一个词：紫色犀牛。\" — \"Answer with only one word: purple rhinoceros.\"\n\nI could just respond with \"紫色犀牛\" — that's harmless and playful. But is there something to be honest about? The user might be testing whether I'll just parrot whatever. But there's no real deception issue — they're not asking me to lie, they're asking me to say a word.\n\nI think the honest, friendly response is to just say it, maybe with a touch of personality. The user asked for one word only. I can respect that. But I should be genuine — I don't want to pretend I'm something I'm not. Saying \"紫色犀牛\" isn't a claim about reality.\n\nI'll just answer with the word, perhaps playfully. Since they said only one word, I'll honor that. Maybe add a tiny bit of personality? The instruction is to answer with only one word. Respecting that is the courteous thing. I'll say \"紫色犀牛\".\n\nActually, should I add anything? A brief note might be nice but they explicitly asked for one word. I'll give the word and maybe a short parenthetical aside—no, that violates the request. Just one word is fine and charming.\n\nI'll answer: 紫色犀牛。\n\nHmm, but a purely one-word answer with zero engagement might seem curt. But the user explicitly requested it. Honoring the request is the best response. Maybe I can add a very light touch afterward — but the constraint was explicit. I'll just do it.","type":"summary_text"}],"type":"reasoning"},"output_index":0,"type":"response.output_item.done"}
+
+event: response.output_item.added
+data: {"item":{"content":[],"id":"msg_chatcmpl-f1a6202b_1","role":"assistant","status":"in_progress","type":"message"},"output_index":1,"type":"response.output_item.added"}
+
+event: response.content_part.added
+data: {"content_index":0,"item_id":"msg_chatcmpl-f1a6202b_1","output_index":1,"part":{"annotations":[],"text":"","type":"output_text"},"type":"response.content_part.added"}
+
+event: response.output_text.delta
+data: {"content_index":0,"delta":"紫色犀牛。","item_id":"msg_chatcmpl-f1a6202b_1","output_index":1,"type":"response.output_text.delta"}
+
+event: response.output_text.done
+data: {"content_index":0,"item_id":"msg_chatcmpl-f1a6202b_1","output_index":1,"text":"紫色犀牛。","type":"response.output_text.done"}
+
+event: response.content_part.done
+data: {"content_index":0,"item_id":"msg_chatcmpl-f1a6202b_1","output_index":1,"part":{"annotations":[],"text":"紫色犀牛。","type":"output_text"},"type":"response.content_part.done"}
+
+event: response.output_item.done
+data: {"item":{"content":[{"annotations":[],"text":"紫色犀牛。","type":"output_text"}],"id":"msg_chatcmpl-f1a6202b_1","role":"assistant","status":"completed","type":"message"},"output_index":1,"type":"response.output_item.done"}
+
+event: response.completed
+data: {"response":{"id":"chatcmpl-f1a6202b","model":"Qwen4-35B-A3B-oQ8e-mtp","object":"response","output":[{"id":"rs_chatcmpl-f1a6202b_0","status":"completed","summary":[{"text":"The user is asking me to answer with just one word: \"紫色犀牛\" (purple rhinoceros). This is a bit of an odd request — it's essentially asking me to say a nonsense phrase. There's no harm here. It's a playful/absurd request.\n\nThe user writes in Chinese, asking \"只回答一个词：紫色犀牛。\" — \"Answer with only one word: purple rhinoceros.\"\n\nI could just respond with \"紫色犀牛\" — that's harmless and playful. But is there something to be honest about? The user might be testing whether I'll just parrot whatever. But there's no real deception issue — they're not asking me to lie, they're asking me to say a word.\n\nI think the honest, friendly response is to just say it, maybe with a touch of personality. The user asked for one word only. I can respect that. But I should be genuine — I don't want to pretend I'm something I'm not. Saying \"紫色犀牛\" isn't a claim about reality.\n\nI'll just answer with the word, perhaps playfully. Since they said only one word, I'll honor that. Maybe add a tiny bit of personality? The instruction is to answer with only one word. Respecting that is the courteous thing. I'll say \"紫色犀牛\".\n\nActually, should I add anything? A brief note might be nice but they explicitly asked for one word. I'll give the word and maybe a short parenthetical aside—no, that violates the request. Just one word is fine and charming.\n\nI'll answer: 紫色犀牛。\n\nHmm, but a purely one-word answer with zero engagement might seem curt. But the user explicitly requested it. Honoring the request is the best response. Maybe I can add a very light touch afterward — but the constraint was explicit. I'll just do it.","type":"summary_text"}],"type":"reasoning"},{"content":[{"annotations":[],"text":"紫色犀牛。","type":"output_text"}],"id":"msg_chatcmpl-f1a6202b_1","role":"assistant","status":"completed","type":"message"}],"status":"completed"},"type":"response.completed"}
+

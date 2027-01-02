@@ -1,0 +1,18 @@
+data: {"id":"chatcmpl-fd25da98","object":"chat.completion.chunk","created":1798884176,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-fd25da98","object":"chat.completion.chunk","created":1798884176,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"role":"assistant"}}]}
+
+data: {"id":"chatcmpl-fd25da98","object":"chat.completion.chunk","created":1798884176,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":"The"}}]}
+
+data: {"id":"chatcmpl-fd25da98","object":"chat.completion.chunk","created":1798884177,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":" user asks in Chinese: \"Answer in one sentence:"}}]}
+
+data: {"id":"chatcmpl-fd25da98","object":"chat.completion.chunk","created":1798884177,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":" what does 1+1 equal?\" Simple answer: 1+1 equals"}}]}
+
+data: {"id":"chatcmpl-fd25da98","object":"chat.completion.chunk","created":1798884177,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":" 2.\n\nOne sentence answer."}}]}
+
+data: {"id":"chatcmpl-fd25da98","object":"chat.completion.chunk","created":1798884177,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"content":"1+1等于2。"}}]}
+
+data: {"id":"chatcmpl-fd25da98","object":"chat.completion.chunk","created":1798884177,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: [DONE]
+
