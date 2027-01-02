@@ -78,7 +78,7 @@ fn read_log_tail(path: &Path, max_lines: usize) -> String {
     }
 }
 
-fn remove_file_ignoring_missing(path: &Path, label: &str) {
+pub fn remove_file_ignoring_missing(path: &Path, label: &str) {
     if let Err(err) = fs::remove_file(path) {
         if err.kind() != std::io::ErrorKind::NotFound {
             eprintln!("failed to remove {label} `{}`: {err}", path.display());

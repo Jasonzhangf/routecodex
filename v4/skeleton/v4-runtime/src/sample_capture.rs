@@ -124,18 +124,6 @@ fn open_private_temp(path: &Path) -> std::io::Result<File> {
     OpenOptions::new().write(true).create_new(true).open(path)
 }
 
-pub(crate) fn remove_file_best_effort(path: &Path, context: &str) {
-    if let Err(err) = fs::remove_file(path) {
-        if err.kind() != std::io::ErrorKind::NotFound {
-            eprintln!(
-                "cleanup {context} failed for `{}`: {}",
-                path.display(),
-                sanitize_error_hint(&err.to_string())
-            );
-        }
-    }
-}
-
 fn collect_json_files(dir: &Path) -> Vec<(SystemTime, String, PathBuf)> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
@@ -164,7 +152,7 @@ fn prune_oldest_json(dir: &Path, max_files: usize) {
     json_files.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     let excess = json_files.len() - max_files;
     for (_, _, path) in json_files.into_iter().take(excess) {
-        remove_file_best_effort(&path, "prune");
+        v4_lifecycle::remove_file_ignoring_missing(&path, "prune");
     }
 }
 
@@ -177,7 +165,7 @@ fn write_atomic_private(tmp_path: &Path, final_path: &Path, bytes: &[u8]) -> std
         fs::rename(tmp_path, final_path)
     })();
     if write_res.is_err() {
-        remove_file_best_effort(tmp_path, "cleanup");
+        v4_lifecycle::remove_file_ignoring_missing(tmp_path, "cleanup");
     }
     write_res
 }

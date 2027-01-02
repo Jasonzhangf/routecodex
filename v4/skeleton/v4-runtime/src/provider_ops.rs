@@ -24,7 +24,7 @@ use v4_transport::{execute_attempt, ProviderAttemptOutcome, ProviderWireRequest}
 use crate::access_log::{sanitize_error_hint, unix_ts_ms};
 use crate::candidate_plan::resolve_effective_target;
 use crate::driver::{build_outbound_request, resolve_provider_key};
-use crate::sample_capture::remove_file_best_effort;
+use v4_lifecycle::remove_file_ignoring_missing;
 use crate::slot_store::SlotStore;
 
 pub use provider_toml::{mask_inline_api_keys, restore_masked_api_keys};
@@ -80,11 +80,11 @@ fn atomic_backup_and_save(
         .map_err(|err| format!("BACKUP_WRITE_FAILED: {err}"))?;
     let tmp_path = parent.join(format!("{PROVIDER_FILE_NAME}.tmp-{}-{ts_ms}", std::process::id()));
     if let Err(err) = write_private_file(&tmp_path, new_bytes) {
-        remove_file_best_effort(&tmp_path, "provider_ops_tmp");
+        remove_file_ignoring_missing(&tmp_path, "provider_ops_tmp");
         return Err(format!("TEMP_WRITE_FAILED: {err}"));
     }
     if let Err(err) = std::fs::rename(&tmp_path, target) {
-        remove_file_best_effort(&tmp_path, "provider_ops_tmp");
+        remove_file_ignoring_missing(&tmp_path, "provider_ops_tmp");
         return Err(format!("ATOMIC_RENAME_FAILED: {err}"));
     }
     Ok(backup_name)

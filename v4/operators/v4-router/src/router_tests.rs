@@ -1,4 +1,7 @@
-use super::*;
+// @chip:circuit-pure
+#[cfg(test)]
+mod tests {
+use super::super::*;
 use pipeline_runtime::ontology::CompositeChip;
 use pipeline_runtime::operators::flag_lut::{FlagRow, ANY, IS};
 use serde_json::json;
@@ -591,4 +594,5 @@ fn turn_window_circuit_covers_exclusion_wrapping_window_and_turn_estimator() {
         estimate_request_turns("gemini-chat", &json!({"contents": [{"role": "user"}, {"role": "model"}]})),
         1
     );
+}
 }

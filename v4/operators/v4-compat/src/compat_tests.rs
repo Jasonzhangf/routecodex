@@ -1,4 +1,7 @@
-use super::*;
+// @chip:circuit-pure
+#[cfg(test)]
+mod tests {
+use super::super::*;
 use pipeline_runtime::ontology::CompositeChip;
 use serde_json::{json, Value};
 
@@ -436,4 +439,5 @@ fn normalize_responses_function_tools_flattens_nested_and_preserves_flat_and_cus
     );
     assert_eq!(out["tools"][1], already_flat);
     assert_eq!(out["tools"][2], custom_tool);
+}
 }
