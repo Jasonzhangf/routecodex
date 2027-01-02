@@ -1,0 +1,33 @@
+{
+  "client": [
+    {
+      "status": 200,
+      "body": "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"SECOND_CANDIDATE_ANSWER\",\"role\":\"assistant\"}}],\"id\":\"chatcmpl-ok\",\"model\":\"m1\",\"object\":\"chat.completion\",\"usage\":{\"completion_tokens\":2,\"prompt_tokens\":3,\"total_tokens\":5}}",
+      "elapsed_ms": 6
+    }
+  ],
+  "first_requests": [
+    {
+      "messages": [
+        {
+          "content": "probe",
+          "role": "user"
+        }
+      ],
+      "model": "m1",
+      "stream": false
+    }
+  ],
+  "second_requests": [
+    {
+      "messages": [
+        {
+          "content": "probe",
+          "role": "user"
+        }
+      ],
+      "model": "m1",
+      "stream": false
+    }
+  ]
+}
