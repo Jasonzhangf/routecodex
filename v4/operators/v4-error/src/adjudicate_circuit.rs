@@ -39,6 +39,8 @@ pub struct SealedError06Terminal {
     status: u16,
     code: &'static str,
     message: String,
+    provider_id: Option<ProviderId>,
+    health_event: Option<ProviderHealthEvent>,
 }
 
 impl SealedError06Terminal {
@@ -52,6 +54,14 @@ impl SealedError06Terminal {
 
     pub fn message(&self) -> &str {
         &self.message
+    }
+
+    pub fn provider_id(&self) -> Option<ProviderId> {
+        self.provider_id.clone()
+    }
+
+    pub fn health_event(&self) -> Option<ProviderHealthEvent> {
+        self.health_event
     }
 }
 
@@ -206,20 +216,25 @@ fn error_source_flags(facts: &ErrorSourceFacts) -> [bool; 4] {
 fn step_classify_error_plan(
     cold: &V4ErrorAdjudicateColdPolicy,
     facts: ErrorSourceFacts,
-) -> Result<Tagged<ErrorPlan, Option<ProviderId>>, String> {
+) -> Result<Tagged<ErrorPlan, (Option<ProviderId>, Option<ProviderHealthEvent>)>, String> {
     let flags = error_source_flags(&facts);
+    let terminal_health = mux::mux2(
+        cmp::eq(facts.kind, ErrorSourceKind::TransportError),
+        Some(ProviderHealthEvent::TripCooldown),
+        None,
+    );
     l0_decide_flag_pla(
         cold,
         Tagged {
             value: flags,
-            payload: facts.provider_id,
+            payload: (facts.provider_id, terminal_health),
         },
     )
 }
 
 fn step_settle_error_outcome(
     cold: &V4ErrorAdjudicateColdPolicy,
-    classified: Tagged<ErrorPlan, Option<ProviderId>>,
+    classified: Tagged<ErrorPlan, (Option<ProviderId>, Option<ProviderHealthEvent>)>,
 ) -> Result<ErrorSettlementOutcome, String> {
     let &(_plan, terminal_status, code, message, health_event, final_event) =
         lut::lookup_unique(ERROR_PLAN_TABLE, |(candidate, _, _, _, _, _)| {
@@ -247,7 +262,7 @@ fn step_settle_error_outcome(
         "ERROR_SETTLEMENT_FINAL_STATE_MISMATCH",
     )
     .map_err(str::to_owned)?;
-    let provider_id = classified.payload;
+    let (provider_id, terminal_health) = classified.payload;
     Ok(mux::mux_opt_lazy(
         terminal_status,
         |status| {
@@ -255,10 +270,12 @@ fn step_settle_error_outcome(
                 status,
                 code,
                 message: message.to_owned(),
+                provider_id: provider_id.clone(),
+                health_event: terminal_health,
             })
         },
         || ErrorSettlementOutcome::RecoverNextProvider {
-            exclude_provider: provider_id,
+            exclude_provider: provider_id.clone(),
             health_event,
             reason_code: code,
         },

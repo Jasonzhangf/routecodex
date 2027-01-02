@@ -153,7 +153,7 @@ impl FoldState {
     }
 }
 
-fn parse_sse_events(raw_sse: &str) -> Result<Vec<(Option<String>, Value)>, String> {
+pub(crate) fn parse_sse_events(raw_sse: &str) -> Result<Vec<(Option<String>, Value)>, String> {
     let mut events = Vec::new();
     let mut current_event: Option<String> = None;
     for line in raw_sse.lines() {

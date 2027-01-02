@@ -44,6 +44,16 @@ description: "RouteCodex V4 隔离实证验证：以独立 HOME、state-dir、�
 
 ## Evidence
 
+Targeted terminal-failure replay (candidate binary required):
+
+```bash
+python3 v4/.agents/skills/verify-routecodex-v4/scripts/verify_sse_failure.py --binary v4/target/debug/rccv4 --output build-control/sse-error-stream
+python3 v4/.agents/skills/verify-routecodex-v4/scripts/verify_sse_failure.py --binary v4/target/debug/rccv4 --stream false --output build-control/sse-error-buffered
+python3 v4/.agents/skills/verify-routecodex-v4/scripts/verify_sse_failure.py --binary v4/target/debug/rccv4 --mode truncated --output build-control/transport-health
+```
+
+The loopback-only script uses isolated HOME and random ports. It checks pre-header abort without heartbeat or error-body leakage, retains `error.type` in internal failed-event evidence, and checks terminal truncated-chunk cooldown through two public requests plus inspect. It preserves raw observations/logs at the requested output path and removes its owned server, mock and scratch. These probes do not establish a live provider failure rate.
+
 所有 stdout/stderr、HTTP/WS 响应、生命周期回执、`mock-requests.jsonl`、退出码与 `summary.json` 独立落盘到 `v4/.appsdk-control/verification/routecodex-v4/evidence/<run-id>/`，与 `scratch` 目录物理分离。
 
 ## Cleanup

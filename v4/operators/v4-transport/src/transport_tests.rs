@@ -327,6 +327,13 @@ mod tests {
     fn detect_deliverable_sse_line_distinguishes_reasoning_and_deliverable() {
         let mut ev = None;
         assert!(!stream_client::detect_deliverable_sse_line(&mut ev, "data: [DONE]"));
+        assert_eq!(
+            extract_terminal_sse_error(
+                Some("error"),
+                &serde_json::json!({ "type": "provider.failure", "error": { "type": "rate_limit_error" } }),
+            ).as_deref(),
+            Some(r#"{"error":{"type":"rate_limit_error"},"type":"provider.failure"}"#),
+        );
         assert!(!stream_client::detect_deliverable_sse_line(
             &mut ev,
             r#"data: {"choices":[{"delta":{"role":"assistant","reasoning_content":"think"}}]}"#,
@@ -477,7 +484,7 @@ mod tests {
                 }),
             )
             .as_deref(),
-            Some("code=upstream_fail message=boom")
+            Some(r#"{"error":{"code":"upstream_fail","message":"boom"},"status":"failed"}"#)
         );
         assert_eq!(
             extract_terminal_sse_error(
@@ -485,7 +492,7 @@ mod tests {
                 &serde_json::json!({ "error": { "message": "stream broke" } }),
             )
             .as_deref(),
-            Some("stream broke")
+            Some(r#"{"error":{"message":"stream broke"}}"#)
         );
         assert!(!stream_client::detect_deliverable_sse_line(
             &mut ev,

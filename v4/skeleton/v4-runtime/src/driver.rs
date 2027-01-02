@@ -264,6 +264,7 @@ fn recover_or_abort(
             retry_route(exec_state)
         }
         Ok(ErrorSettlementOutcome::TerminalAbort(term)) => {
+            apply_recovery_directive(state, excluded, term.health_event().and(term.provider_id()), term.health_event(), session_key);
             let reason = match detail {
                 Some(extra) => format!("{}: {extra} ({})", term.code(), term.message()),
                 None => format!("{}: {}", term.code(), term.message()),

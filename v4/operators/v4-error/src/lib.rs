@@ -182,6 +182,33 @@ mod tests {
     }
 
     #[test]
+    fn exhausted_transport_carries_health_but_http_empty_and_invalid_do_not() {
+        for (kind, status, expected) in [
+            (ErrorSourceKind::TransportError, None, Some(ProviderHealthEvent::TripCooldown)),
+            (ErrorSourceKind::UpstreamHttp, Some(502), None),
+            (ErrorSourceKind::EmptyResponse502, Some(502), None),
+            (ErrorSourceKind::RequestInvalid, Some(400), None),
+        ] {
+            let result = v4_error_adjudicate_circuit().run(
+                &DEFAULT_ERROR_ADJUDICATE_POLICY,
+                ErrorSourceFacts {
+                    kind,
+                    status,
+                    has_remaining_candidate: false,
+                    provider_id: Some(pid("p-last")),
+                },
+            ).expect("settlement");
+            match result {
+                ErrorSettlementOutcome::TerminalAbort(term) => {
+                    assert_eq!(term.provider_id(), Some(pid("p-last")));
+                    assert_eq!(term.health_event(), expected);
+                }
+                other => panic!("expected terminal, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn changing_flag_row_changes_settlement_outcome() {
         const ALWAYS_ABORT_PLA: &[FlagRow<ErrorPlan, 4>] = &[FlagRow {
             when: [ANY, ANY, ANY, ANY],
