@@ -16,10 +16,11 @@ pub use adjudicate_circuit::{
 pub use backoff_policy::{
     classify_upstream_error, escalated_cooldown_ms, is_local_overload_retryable,
     resolve_consecutive_error_backoff_ms, resolve_local_overload_backoff_ms,
-    UpstreamErrorDisposition, UpstreamErrorKind, CONCURRENCY_CONFLICT_MARKERS,
-    CONSECUTIVE_ERROR_BACKOFF_TABLE, CONTENT_POLICY_MARKERS, IRRECOVERABLE_MARKERS,
-    LOCAL_OVERLOAD_BACKOFF_TABLE, LOCAL_OVERLOAD_RETRYABLE_STATUSES,
-    PROVIDER_COOLDOWN_LADDER_MS, TURN_LIMIT_MARKERS, UPSTREAM_ERROR_DISPOSITION_PLA,
+    resolve_slot_backoff_ms, UpstreamErrorDisposition, UpstreamErrorKind,
+    CONCURRENCY_CONFLICT_MARKERS, CONSECUTIVE_ERROR_BACKOFF_TABLE, CONTENT_POLICY_MARKERS,
+    IRRECOVERABLE_MARKERS, LOCAL_OVERLOAD_BACKOFF_TABLE, LOCAL_OVERLOAD_RETRYABLE_STATUSES,
+    PROVIDER_COOLDOWN_LADDER_MS, SLOT_CONTENTION_BACKOFF_MS, TURN_LIMIT_MARKERS,
+    UPSTREAM_ERROR_DISPOSITION_PLA,
 };
 pub use v4_ontology::states::{
     ErrorSettlementAction, ErrorSettlementEvent, ErrorSettlementState,

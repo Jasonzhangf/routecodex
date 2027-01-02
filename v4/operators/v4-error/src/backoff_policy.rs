@@ -25,6 +25,9 @@ pub const LOCAL_OVERLOAD_BACKOFF_TABLE: &[(u32, Option<u32>, u64)] = &[
     (3, None, 69_000),
 ];
 
+/// Progressive backoff ladder (ms) while blocking for a saturated concurrency slot.
+pub const SLOT_CONTENTION_BACKOFF_MS: &[u64] = &[250, 500, 1_000, 2_000, 5_000, 9_000];
+
 /// Upstream HTTP statuses eligible for local overload backoff retries (`None` = transport error).
 pub const LOCAL_OVERLOAD_RETRYABLE_STATUSES: &[Option<u16>] = &[
     None,
@@ -177,16 +180,30 @@ pub fn resolve_consecutive_error_backoff_ms(ordinal: u32) -> u64 {
     lookup_band_ms(CONSECUTIVE_ERROR_BACKOFF_TABLE, ordinal)
 }
 
+fn clamped_ladder_ms(ladder: &[u64], ordinal: u32, default_ms: u64) -> u64 {
+    let last_idx = ladder.len().saturating_sub(1);
+    let raw_idx = (ordinal.saturating_sub(1)) as usize;
+    let clamped_idx = mux::mux2(cmp::lt(raw_idx, last_idx), raw_idx, last_idx);
+    ladder.get(clamped_idx).copied().unwrap_or(default_ms)
+}
+
 /// Resolve V3-aligned local overload backoff delay (ms), honoring a non-empty `custom_ladder`.
 pub fn resolve_local_overload_backoff_ms(ordinal: u32, custom_ladder: &[u64]) -> u64 {
     let zero_ord = cmp::eq(ordinal, 0);
     let has_custom = logic::not(custom_ladder.is_empty());
-    let last_idx = custom_ladder.len().saturating_sub(1);
-    let raw_idx = (ordinal.saturating_sub(1)) as usize;
-    let clamped_idx = mux::mux2(cmp::lt(raw_idx, last_idx), raw_idx, last_idx);
-    let custom_ms = custom_ladder.get(clamped_idx).copied().unwrap_or(69_000);
+    let custom_ms = clamped_ladder_ms(custom_ladder, ordinal, 69_000);
     let default_ms = lookup_band_ms(LOCAL_OVERLOAD_BACKOFF_TABLE, ordinal);
     mux::mux2(zero_ord, 0, mux::mux2(has_custom, custom_ms, default_ms))
+}
+
+/// Resolve progressive slot-contention backoff delay (ms), honoring a non-empty `custom_ladder`.
+pub fn resolve_slot_backoff_ms(ordinal: u32, custom_ladder: &[u64]) -> u64 {
+    let ladder = mux::mux2(
+        custom_ladder.is_empty(),
+        SLOT_CONTENTION_BACKOFF_MS,
+        custom_ladder,
+    );
+    mux::mux2(cmp::eq(ordinal, 0), 0, clamped_ladder_ms(ladder, ordinal, 9_000))
 }
 
 /// Return `true` when `status` is eligible for local overload backoff retries.
@@ -198,13 +215,7 @@ pub fn is_local_overload_retryable(status: Option<u16>) -> bool {
 
 /// Compute escalated cooldown duration from `PROVIDER_COOLDOWN_LADDER_MS` floored at `floor_ms`.
 pub fn escalated_cooldown_ms(streak: u32, floor_ms: u64) -> u64 {
-    let max_idx = PROVIDER_COOLDOWN_LADDER_MS.len().saturating_sub(1);
-    let raw_idx = (streak.saturating_sub(1)) as usize;
-    let clamped_idx = mux::mux2(cmp::lt(raw_idx, max_idx), raw_idx, max_idx);
-    let ladder_ms = PROVIDER_COOLDOWN_LADDER_MS
-        .get(clamped_idx)
-        .copied()
-        .unwrap_or(300_000);
+    let ladder_ms = clamped_ladder_ms(PROVIDER_COOLDOWN_LADDER_MS, streak, 300_000);
     mux::mux2(cmp::gt(floor_ms, ladder_ms), floor_ms, ladder_ms)
 }
 
@@ -281,6 +292,13 @@ mod tests {
         assert_eq!(resolve_local_overload_backoff_ms(3, &[]), 69_000);
         assert_eq!(resolve_local_overload_backoff_ms(1, &[50, 100]), 50);
         assert_eq!(resolve_local_overload_backoff_ms(5, &[50, 100]), 100);
+
+        assert_eq!(resolve_slot_backoff_ms(0, &[]), 0);
+        assert_eq!(resolve_slot_backoff_ms(1, &[]), 250);
+        assert_eq!(resolve_slot_backoff_ms(3, &[]), 1_000);
+        assert_eq!(resolve_slot_backoff_ms(9, &[]), 9_000);
+        assert_eq!(resolve_slot_backoff_ms(1, &[20, 40]), 20);
+        assert_eq!(resolve_slot_backoff_ms(5, &[20, 40]), 40);
 
         assert!(is_local_overload_retryable(None));
         assert!(is_local_overload_retryable(Some(429)));

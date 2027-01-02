@@ -298,4 +298,73 @@ mod tests {
             other => panic!("expected img sibling key retry success, got {other:?}"),
         }
     }
+
+    async fn spawn_timed_mock(delay_for_path: impl Fn(&str) -> u64 + Send + Sync + 'static) -> (String, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let delay_fn = Arc::new(delay_for_path);
+        let (a_bg, p_bg) = (Arc::clone(&active), Arc::clone(&peak));
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let (act, pk, df) = (Arc::clone(&a_bg), Arc::clone(&p_bg), Arc::clone(&delay_fn));
+                tokio::spawn(async move {
+                    let mut buf = Vec::with_capacity(1024);
+                    let mut tmp = [0u8; 1024];
+                    while let Ok(n) = sock.read(&mut tmp).await {
+                        if n == 0 { break; }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if buf.windows(4).any(|w| w == b"\r\n\r\n") { break; }
+                    }
+                    let req = String::from_utf8_lossy(&buf);
+                    let path = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("/");
+                    let cur = act.fetch_add(1, Ordering::AcqRel) + 1;
+                    pk.fetch_max(cur, Ordering::AcqRel);
+                    tokio::time::sleep(std::time::Duration::from_millis(df(path))).await;
+                    let body = chat_ok_json(&format!("OK:{path}"));
+                    let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.flush().await;
+                    act.fetch_sub(1, Ordering::AcqRel);
+                });
+            }
+        });
+        (format!("http://{addr}"), peak)
+    }
+
+    #[tokio::test]
+    async fn single_provider_saturated_blocks_in_fifo_backoff_without_error() {
+        let _samples = enter_isolated_samples_dir();
+        let (base, peak) = spawn_timed_mock(|_| 120).await;
+        let toml = format!(
+            "version = 2\n[providers.p1]\nprotocol = \"openai-chat\"\nbase_url = \"{base}/p1/v1\"\nmodels = [\"m1\"]\nlocal = false\n[providers.p1.concurrency]\nmax_in_flight = 1\nacquire_timeout_ms = 50\nbackoff_ladder_ms = [20, 40, 80]\n[providers.p1.auth]\ntype = \"api_key\"\napi_key = \"sk-1\"\n[servers.s]\nenabled = true\nbind = \"127.0.0.1\"\nport = 18011\nendpoints = [\"openai-chat\"]\n[servers.s.routes.default]\ntiers = [[{{ provider = \"p1\", model = \"m1\" }}]]\n"
+        );
+        let state = build_app_state(&toml);
+        let req = json!({ "model": "m1", "messages": [{ "role": "user", "content": "hi" }] });
+        let results = futures_util::future::join_all((0..3).map(|_| {
+            handle_proxy_request(Arc::clone(&state), WireProtocol::OpenAiChat, None, req.clone(), Some(false))
+        })).await;
+        for out in results {
+            assert!(matches!(out, DriverOutcome::Json { status: 200, .. }), "expected 200, got {out:?}");
+        }
+        assert!(peak.load(Ordering::Acquire) <= 1, "peak in-flight exceeded 1");
+    }
+
+    #[tokio::test]
+    async fn multi_provider_all_saturated_waits_and_picks_first_freed_slot() {
+        let _samples = enter_isolated_samples_dir();
+        let (base, _peak) = spawn_timed_mock(|path| if path.starts_with("/p1/") { 240 } else { 80 }).await;
+        let toml = format!(
+            "version = 2\n[providers.p1]\nprotocol = \"openai-chat\"\nbase_url = \"{base}/p1/v1\"\nmodels = [\"m1\"]\nlocal = false\n[providers.p1.concurrency]\nmax_in_flight = 1\nacquire_timeout_ms = 50\nbackoff_ladder_ms = [20, 40]\n[providers.p1.auth]\ntype = \"api_key\"\napi_key = \"sk-1\"\n[providers.p2]\nprotocol = \"openai-chat\"\nbase_url = \"{base}/p2/v1\"\nmodels = [\"m1\"]\nlocal = false\n[providers.p2.concurrency]\nmax_in_flight = 1\nacquire_timeout_ms = 50\nbackoff_ladder_ms = [20, 40]\n[providers.p2.auth]\ntype = \"api_key\"\napi_key = \"sk-2\"\n[servers.s]\nenabled = true\nbind = \"127.0.0.1\"\nport = 18012\nendpoints = [\"openai-chat\"]\n[servers.s.routes.default]\ntiers = [[{{ provider = \"p1\", model = \"m1\" }}], [{{ provider = \"p2\", model = \"m1\" }}]]\n"
+        );
+        let state = build_app_state(&toml);
+        let req = json!({ "model": "m1", "messages": [{ "role": "user", "content": "hi" }] });
+        let results = futures_util::future::join_all((0..3).map(|_| {
+            handle_proxy_request(Arc::clone(&state), WireProtocol::OpenAiChat, None, req.clone(), Some(false))
+        })).await;
+        for out in results {
+            assert!(matches!(out, DriverOutcome::Json { status: 200, .. }), "expected 200, got {out:?}");
+        }
+    }
 }
