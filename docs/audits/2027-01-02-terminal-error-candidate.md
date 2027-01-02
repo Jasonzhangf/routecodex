@@ -14,7 +14,7 @@ This fixes only the reproduced terminal transport-health gap within BUG-0048. It
 
 ## Public-entry red/green evidence
 
-Raw receipts are retained in the candidate worktree `build-control/`; do not remove them before independent review. The fixture is `v4/.agents/skills/verify-routecodex-v4/scripts/verify_sse_failure.py`. It launches the built candidate with public `server serve`, isolated HOME, random loopback ports and synthetic upstreams. It calls public `POST /v1/responses` and `GET /_routecodex/inspect`; it terminates/waits its server, shuts down/joins/closes its mock and removes scratch in finally/context cleanup.
+Raw receipts are durably retained in [the evidence archives](evidence/2027-01-02-retained-bugs/README.md); original paths below name archive members. The fixture is `v4/.agents/skills/verify-routecodex-v4/scripts/verify_sse_failure.py`. It launches the built candidate with public `server serve`, isolated HOME, random loopback ports and synthetic upstreams. It calls public `POST /v1/responses` and `GET /_routecodex/inspect`; it terminates/waits its server, shuts down/joins/closes its mock and removes scratch in finally/context cleanup.
 
 Commands, from repository root:
 
@@ -33,7 +33,7 @@ A unit regression covers exhausted transport versus HTTP/empty/request-invalid t
 
 ## Gates and limitations
 
-Worker-executed raw output is retained; independent review is still pending.
+Worker-executed raw output is retained. Initial independent review requested removal of duplicate buffered parsing/error discard and correction of fixture cleanup ownership. Both are corrected; parsed events now feed terminal detection and folding once, and upstream teardown uses ExitStack callbacks registered before config setup. All affected gates and public probes were rerun; `review-*` archive members retain the output. Final independent re-review is pending.
 
 - `cargo test --manifest-path v4/Cargo.toml --workspace --lib --bins`: exit 0, `workspace-tests-final.log` / `.rc`.
 - `cargo run --manifest-path v4/Cargo.toml -p v4-ast-gate -- --root v4`: pass, zero violations, max source 972 lines (`ast-final.log`).

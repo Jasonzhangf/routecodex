@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -60,16 +61,18 @@ def main():
     scratch_root = pathlib.Path(__file__).resolve().parents[5] / "build-control/temp"
     scratch_root.mkdir(parents=True, exist_ok=True)
     observations = []
-    with tempfile.TemporaryDirectory(prefix="bug0053-0054-", dir=scratch_root) as directory:
+    with tempfile.TemporaryDirectory(prefix="bug0053-0054-", dir=scratch_root) as directory, ExitStack() as resources:
         scratch = pathlib.Path(directory)
         home = scratch / "home"
         home.mkdir()
         port = free_port()
-        upstream = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+        upstream = resources.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Upstream))
         upstream.requests = []
         upstream.mode = args.mode
         thread = threading.Thread(target=upstream.serve_forever)
         thread.start()
+        resources.callback(thread.join)
+        resources.callback(upstream.shutdown)
         cfg = scratch / "config.toml"
         cfg.write_text(f'''version = 2
 [providers.synthetic]
@@ -133,9 +136,6 @@ tiers = [[{{ provider = "synthetic", model = "m1" }}]]
             if process is not None and process.poll() is None:
                 process.terminate()
                 process.wait(timeout=10)
-            upstream.shutdown()
-            thread.join()
-            upstream.server_close()
         (output / "observations.json").write_text(json.dumps({"client": observations, "upstream_requests": upstream.requests}, indent=2))
     assert all(row.get("transport") == "abort-before-headers" for row in observations), observations
     if args.mode == "truncated":

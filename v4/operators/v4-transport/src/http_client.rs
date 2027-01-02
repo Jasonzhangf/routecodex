@@ -2,7 +2,6 @@
 //!
 //! Allowlisted in `tools/v4-ast-gate/shell-allowlist.json`.
 
-use crate::sse_fold::fold_sse_to_completion_json;
 use futures_util::StreamExt;
 use reqwest::header::{HeaderName, HeaderValue};
 use serde_json::{json, Value};
@@ -300,22 +299,22 @@ pub async fn execute_attempt(
         };
     }
 
-    if is_sse {
-        let terminal_error = crate::sse_fold::parse_sse_events(&raw_text)
-            .ok()
-            .and_then(|events| events.into_iter().find_map(|(event, chunk)| {
-                crate::stream_client::extract_terminal_sse_error(event.as_deref(), &chunk)
-            }));
-        if let Some(body) = terminal_error {
-            if let Ok(s_http) = advance_attempt(state, ProviderAttemptEvent::ReceiveHttpError) {
-                release_attempt(s_http);
-            }
-            return ProviderAttemptOutcome::UpstreamHttpError { status: 502, body };
-        }
-    }
-
     let parsed = if is_sse {
-        fold_sse_to_completion_json(&raw_text)
+        match crate::sse_fold::parse_sse_events(&raw_text) {
+            Ok(events) => {
+                let terminal_error = events.iter().find_map(|(event, chunk)| {
+                    crate::stream_client::extract_terminal_sse_error(event.as_deref(), chunk)
+                });
+                if let Some(body) = terminal_error {
+                    if let Ok(s_http) = advance_attempt(state, ProviderAttemptEvent::ReceiveHttpError) {
+                        release_attempt(s_http);
+                    }
+                    return ProviderAttemptOutcome::UpstreamHttpError { status: 502, body };
+                }
+                crate::sse_fold::fold_sse_events_to_completion_json(&events)
+            }
+            Err(message) => Err(message),
+        }
     } else if raw_text.trim().is_empty() {
         Ok(json!({}))
     } else {

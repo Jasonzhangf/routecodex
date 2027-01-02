@@ -523,9 +523,12 @@ fn fold_gemini_chunk(state: &mut FoldState, chunk: &Value) {
 /// Fold buffered SSE frames from OpenAI Chat, OpenAI Responses, Anthropic Messages,
 /// or Gemini into canonical OpenAI Chat completion JSON.
 pub fn fold_sse_to_completion_json(raw_sse: &str) -> Result<Value, String> {
-    let events = parse_sse_events(raw_sse)?;
+    fold_sse_events_to_completion_json(&parse_sse_events(raw_sse)?)
+}
+
+pub(crate) fn fold_sse_events_to_completion_json(events: &[(Option<String>, Value)]) -> Result<Value, String> {
     let mut state = FoldState::new();
-    for (ev_name, chunk) in &events {
+    for (ev_name, chunk) in events {
         let ev_type = chunk
             .get("type")
             .and_then(Value::as_str)
