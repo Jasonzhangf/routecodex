@@ -1,0 +1,68 @@
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884199,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884199,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"role":"assistant"}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884199,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":"The"}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884199,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":" user is asking me to answer with just one word: \"紫色犀牛\" (purple"}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884199,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":" rhinoceros). This is a bit of an odd request — it's essentially asking"}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884199,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":" me to say a nonsense phrase. There's no harm here"}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884199,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":". It's a playful/absurd request.\n\nThe user writes in Chinese, asking"}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884199,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":" \"只回答一个词：紫色犀牛。\" — \"Answer with only one word:"}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884199,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":" purple rhinoceros.\"\n\nI could just respond with \"紫色犀牛\""}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884200,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":" — that's harmless and playful. But is there something to be"}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884200,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":" honest about? The user might be testing whether I'll just parrot whatever."}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884200,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":" But there's no real deception issue — they're"}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884200,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":" not asking me to lie, they're asking me to say a"}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884200,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":" word.\n\nI think the honest, friendly response is to just say it,"}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884200,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":" maybe with a touch of personality. The user asked for one word only."}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884200,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":" I can respect that. But I should be genuine — I"}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884200,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":" don't want to pretend I'm something I'm not."}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884200,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":" Saying \"紫色犀牛\" isn't a claim about reality.\n\nI"}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884201,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":"'ll just answer with the word, perhaps playfully"}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884201,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":". Since they said only one word, I'll honor that. Maybe add"}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884201,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":" a tiny bit of personality? The instruction is to"}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884201,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":" answer with only one word. Respecting that is the courteous thing. I'll"}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884201,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":" say \"紫色犀牛\".\n\nActually, should I add anything? A brief note"}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884201,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":" might be nice but they explicitly asked for one word. I'll give the word and maybe"}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884201,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":" a short parenthetical aside—no, that violates the request"}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884201,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":". Just one word is fine and charming.\n\nI'll answer: "}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884201,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":"紫色犀牛。\n\nHmm, but a purely one"}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884202,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":"-word answer with zero engagement might seem curt."}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884202,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":" But the user explicitly requested it. Honoring the request is the best response. Maybe I"}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884202,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":" can add a very light touch afterward — but the constraint was explicit. I'll"}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884202,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"reasoning_content":" just do it."}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884202,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{"content":"紫色犀牛。"}}]}
+
+data: {"id":"chatcmpl-f1a6202b","object":"chat.completion.chunk","created":1798884202,"model":"Qwen4-35B-A3B-oQ8e-mtp","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: [DONE]
+
