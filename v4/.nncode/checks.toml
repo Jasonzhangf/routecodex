@@ -1,0 +1,152 @@
+# RouteCodex V4 incremental AST + value-flow + caller-chain pre-commit rules.
+# Evaluated via `nn-code check --repo . --staged --scope v4 --config v4/.nncode/checks.toml --compact`.
+# Include both root-prefixed (`v4/...`) and subdir-relative paths so `--repo . --scope v4`
+# and `--repo v4` enforce identical boundaries.
+
+use_defaults = true
+
+# Override built-in `silent-swallow` so Rust `let _ = plain_ident;` (e.g. `let _ = command;`
+# in `skeleton/v4-runtime/src/main.rs`) is not misflagged, while any discarded function call,
+# method call, or `.await` result is blocked.
+[[rules]]
+id = "silent-swallow"
+severity = "error"
+message = "Result or exception from a call/await is silently discarded without handling or propagation"
+hint = "Propagate the error with `?`, log/handle it explicitly, or return a typed error."
+exclude_tests = true
+patterns = [
+  { lang = "rust", ast = "let _ = $FN($$$ARGS);" },
+  { lang = "rust", ast = "let _ = $RECV.$METHOD($$$ARGS);" },
+  { lang = "rust", ast = "let _ = $EXPR.await;" },
+  { lang = "typescript", ast = "try { $$$BODY } catch ($ERR) {}" },
+  { lang = "javascript", ast = "try { $$$BODY } catch ($ERR) {}" },
+]
+
+# Override built-in `allow-suppress` to block safety/error-handling/Clippy suppression attributes
+# without false-positives on `#[allow(dead_code)]` for serde fields or `#[allow(clippy::too_many_arguments)]`.
+[[rules]]
+id = "allow-suppress"
+severity = "warning"
+message = "Safety, error-handling, or Clippy lint suppression attribute introduced"
+hint = "Resolve the underlying compiler or Clippy diagnostic instead of suppressing it with `#[allow(...)]`."
+exclude_tests = true
+patterns = [
+  { lang = "rust", ast = "#[allow(unused_must_use)]" },
+  { lang = "rust", ast = "#[allow(unused_results)]" },
+  { lang = "rust", ast = "#[allow(unreachable_patterns)]" },
+  { lang = "rust", ast = "#[allow(improper_ctypes)]" },
+  { lang = "rust", ast = "#[allow(unsafe_code)]" },
+  { lang = "rust", ast = "#[allow(clippy::unwrap_used)]" },
+  { lang = "rust", ast = "#[allow(clippy::expect_used)]" },
+  { lang = "rust", ast = "#[allow(clippy::panic)]" },
+  { lang = "rust", ast = "#[allow(clippy::todo)]" },
+  { lang = "rust", ast = "#[allow(clippy::unimplemented)]" },
+  { lang = "rust", ast = "#[allow(clippy::let_underscore_must_use)]" },
+]
+
+[[rules]]
+id = "no-debug-stubs"
+severity = "error"
+message = "Debug macro or unfinished stub left in production code"
+hint = "Remove `todo!` / `unimplemented!` / `dbg!` / `debugger` before committing."
+exclude_tests = true
+patterns = [
+  { lang = "rust", ast = "todo!($$$ARGS)" },
+  { lang = "rust", ast = "unimplemented!($$$ARGS)" },
+  { lang = "rust", ast = "dbg!($$$ARGS)" },
+  { lang = "typescript", ast = "debugger" },
+  { lang = "javascript", ast = "debugger" },
+]
+
+[[rules]]
+id = "no-process-env-mutation"
+severity = "error"
+message = "Process-global environment mutation (`set_var` / `remove_var`) in production code is thread-unsafe"
+hint = "Pass environment overrides explicitly via configuration structs instead of mutating process-global env."
+exclude_tests = true
+patterns = [
+  { lang = "rust", ast = "std::env::set_var($$$ARGS)" },
+  { lang = "rust", ast = "env::set_var($$$ARGS)" },
+  { lang = "rust", ast = "std::env::remove_var($$$ARGS)" },
+  { lang = "rust", ast = "env::remove_var($$$ARGS)" },
+]
+
+[[rules]]
+id = "no-library-process-exit"
+severity = "error"
+message = "Direct `process::exit` outside authorized V4 CLI entry modules"
+hint = "Return `Result` or `ExitCode` to `skeleton/v4-runtime/src/main.rs` or `tools/v4-ast-gate/src/main.rs`."
+exclude_tests = true
+allowed_scopes = [
+  "skeleton/v4-runtime/src/main.rs",
+  "v4/skeleton/v4-runtime/src/main.rs",
+  "tools/v4-ast-gate/src/main.rs",
+  "v4/tools/v4-ast-gate/src/main.rs",
+]
+patterns = [
+  { lang = "rust", ast = "std::process::exit($CODE)" },
+  { lang = "rust", ast = "process::exit($CODE)" },
+]
+
+[[rules]]
+id = "no-subprocess-in-v4"
+severity = "error"
+message = "Subprocess execution is forbidden inside RouteCodex V4"
+hint = "V4 must stay isolated from external subprocess calls (including `rcc restart`); return a typed error instead."
+exclude_tests = true
+trace_callers = true
+patterns = [
+  { lang = "rust", ast = "Command::new($BIN)" },
+  { lang = "rust", ast = "std::process::Command::new($BIN)" },
+  { lang = "rust", ast = "tokio::process::Command::new($BIN)" },
+]
+
+[[rules]]
+id = "no-raw-fs-io-outside-shell-allowlist"
+severity = "error"
+message = "Direct filesystem I/O outside authorized V4 IO shell modules"
+hint = "Route disk reads/writes through `config/v4-config/src/io.rs` (or `tools/v4-ast-gate/**`) and register shell boundaries in `tools/v4-ast-gate/shell-allowlist.json`."
+exclude_tests = true
+allowed_scopes = [
+  "config/v4-config/src/io.rs",
+  "v4/config/v4-config/src/io.rs",
+  "tools/v4-ast-gate/**",
+  "v4/tools/v4-ast-gate/**",
+]
+trace_callers = true
+patterns = [
+  { lang = "rust", ast = "std::fs::read_to_string($$$ARGS)" },
+  { lang = "rust", ast = "std::fs::read($$$ARGS)" },
+  { lang = "rust", ast = "std::fs::write($$$ARGS)" },
+  { lang = "rust", ast = "std::fs::remove_file($$$ARGS)" },
+  { lang = "rust", ast = "std::fs::remove_dir_all($$$ARGS)" },
+  { lang = "rust", ast = "std::fs::create_dir_all($$$ARGS)" },
+  { lang = "rust", ast = "std::fs::rename($$$ARGS)" },
+]
+
+[[rules]]
+id = "no-raw-http-client-outside-transport"
+severity = "error"
+message = "Direct `reqwest::Client` construction outside `operators/v4-transport`"
+hint = "Keep HTTP client construction and transport policy inside `operators/v4-transport`."
+exclude_tests = true
+allowed_scopes = [
+  "operators/v4-transport/**",
+  "v4/operators/v4-transport/**",
+]
+trace_callers = true
+patterns = [
+  { lang = "rust", ast = "reqwest::Client::new()" },
+  { lang = "rust", ast = "reqwest::Client::builder()" },
+]
+
+[[rules]]
+id = "unhandled-error-binding"
+severity = "error"
+message = "Captured error binding does not flow to any log, conversion, report, or return sink"
+hint = "Log, propagate, or explicitly convert the captured error binding instead of discarding it."
+exclude_tests = true
+verify_flow_capture = "ERR"
+patterns = [
+  { lang = "rust", ast = "if let Err($ERR) = $CALL { $$$BODY }" },
+]

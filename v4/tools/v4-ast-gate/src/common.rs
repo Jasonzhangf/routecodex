@@ -107,19 +107,29 @@ pub fn has_cfg_test(attrs: &[syn::Attribute]) -> bool {
             return false;
         }
         let mut found = false;
-        let _ = attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident("test") {
-                found = true;
-            } else if meta.path.is_ident("all") || meta.path.is_ident("any") {
-                let _ = meta.parse_nested_meta(|inner| {
-                    if inner.path.is_ident("test") {
-                        found = true;
+        if attr
+            .parse_nested_meta(|meta| {
+                if meta.path.is_ident("test") {
+                    found = true;
+                } else if meta.path.is_ident("all") || meta.path.is_ident("any") {
+                    if meta
+                        .parse_nested_meta(|inner| {
+                            if inner.path.is_ident("test") {
+                                found = true;
+                            }
+                            Ok(())
+                        })
+                        .is_err()
+                    {
+                        // Ignore non-meta attribute tokens inside cfg(all/any(...)).
                     }
-                    Ok(())
-                });
-            }
-            Ok(())
-        });
+                }
+                Ok(())
+            })
+            .is_err()
+        {
+            // Ignore non-meta cfg attribute tokens.
+        }
         found
     })
 }

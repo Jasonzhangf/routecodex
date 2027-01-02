@@ -30,5 +30,9 @@ appsdk verify v4
 python3 ~/.agents/skills/table-driven-architecture/scripts/table_tool.py check-standard --root v4 --strict
 python3 ~/.agents/skills/table-driven-architecture/scripts/table_tool.py audit --root v4 --live --check-code --strict
 ~/.local/bin/chip-netlist build --root v4 --strict --require-registry --enforce-reuse --enforce-zero-branch
+nn-code check --repo . --staged --scope v4 --config v4/.nncode/checks.toml --compact
+nn-code check --repo . --scope v4 --config v4/.nncode/checks.toml --all-files --compact
 bash v4/.agents/skills/verify-routecodex-v4/scripts/verify-v4.sh all
 ```
+
+死代码消融核验：`nn-code unused --repo . --scope v4 --symbol <sym> --ignore-tests --compact`（仅退出码 `0` 且 `allUnused: true` 可安全删除）。
