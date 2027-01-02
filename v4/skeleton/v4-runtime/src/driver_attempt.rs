@@ -18,8 +18,8 @@ use v4_router::{
     v4_router_select_circuit, RouteSelectOutcome, SelectedDispatch, DEFAULT_ROUTER_SELECT_POLICY,
 };
 use v4_transport::{
-    execute_attempt, execute_streaming_attempt, execute_streaming_attempt_with_translator,
-    ProviderAttemptOutcome, ProviderWireRequest, StreamUsageSummary,
+    execute_attempt, execute_streaming_attempt_with_options, ProviderAttemptOutcome,
+    ProviderWireRequest, StreamUsageSummary,
 };
 
 use crate::candidate_plan::{
@@ -106,6 +106,7 @@ struct PreparedAttempt {
     meta: PreparedAttemptMeta,
     direct_stream: bool,
     relay_stream: bool,
+    commit_on_sse_headers: bool,
     wire_req: ProviderWireRequest,
     auth: DispatchAuth,
 }
@@ -199,11 +200,12 @@ fn prepare_provider_attempt(
     let relay_stream = is_relay_streaming_eligible(
         direct_stream, ctx.entry_protocol, target_protocol, ctx.want_stream, upstream_stream, compat_profile.as_deref(),
     );
+    let commit_on_sse_headers = cfg.is_local() && !has_remaining;
     let meta = PreparedAttemptMeta {
         provider_id, key_alias: dispatch.key_alias, effective_model,
         target_protocol, compat_profile, has_remaining, attempt_body,
     };
-    Ok(PreparedAttempt { meta, direct_stream, relay_stream, wire_req, auth: dispatch.auth })
+    Ok(PreparedAttempt { meta, direct_stream, relay_stream, commit_on_sse_headers, wire_req, auth: dispatch.auth })
 }
 
 async fn wait_all_saturated_slot(ctx: &RequestCtx, cfg: &CompiledProvider, actx: &AttemptContext, excluded: &[ProviderId]) -> bool {
@@ -262,15 +264,13 @@ async fn acquire_attempt_slot(
 
 async fn execute_provider_wire(ctx: &RequestCtx, attempt: PreparedAttempt) -> (ProviderAttemptOutcome, PreparedAttemptMeta) {
     let meta = attempt.meta;
-    let outcome = if attempt.direct_stream {
-        execute_streaming_attempt(attempt.auth, attempt.wire_req).await
-    } else if attempt.relay_stream {
+    let outcome = if attempt.direct_stream || attempt.relay_stream {
         let model = ctx.requested_model.as_deref().unwrap_or(meta.effective_model.as_str());
-        execute_streaming_attempt_with_translator(
-            attempt.auth,
-            attempt.wire_req,
-            Box::new(ProtocolSseTranslator(StreamTranslator::new(meta.target_protocol, ctx.entry_protocol, model))),
-        ).await
+        let tr = (!attempt.direct_stream).then(|| {
+            Box::new(ProtocolSseTranslator(StreamTranslator::new(meta.target_protocol, ctx.entry_protocol, model)))
+                as Box<dyn v4_transport::SseLineTranslator>
+        });
+        execute_streaming_attempt_with_options(attempt.auth, attempt.wire_req, tr, attempt.commit_on_sse_headers).await
     } else {
         execute_attempt(attempt.auth, attempt.wire_req).await
     };
