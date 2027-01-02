@@ -1,0 +1,33 @@
+   Compiling v4-transport v0.91.0 (/Volumes/extension/playground/routecodex/bug0054-typed-cause-20270102/v4/operators/v4-transport)
+warning: stripping debug info with `rust-objcopy` failed: signal: 6 (SIGABRT)
+  |
+  = note: dyld[21600]: Library not loaded: @rpath/libLLVM.dylib
+            Referenced from: <0CD2A5EB-71C0-36E9-A5D6-21645D10A1A1> /Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/rust-objcopy
+            Reason: tried: '/Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/fanzhang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/fanzhang/lib/libLLVM.dylib' (no such file), '/usr/local/lib/libLLVM.dylib' (no such file), '/usr/lib/libLLVM.dylib' (no such file, not in dyld cache)
+          
+
+warning: `v4-transport` (lib test) generated 1 warning
+    Finished `test` profile [unoptimized] target(s) in 0.72s
+     Running unittests src/lib.rs (v4/target/debug/build/v4-transport/c991ace0d82e10d2/out/v4_transport-c991ace0d82e10d2)
+
+running 1 test
+test transport_tests::tests::translator_tail_flush_disconnect_is_recorded_as_client_disconnect ... FAILED
+
+failures:
+
+---- transport_tests::tests::translator_tail_flush_disconnect_is_recorded_as_client_disconnect stdout ----
+v4-transport translator finish chunk dropped on client close
+
+thread 'transport_tests::tests::translator_tail_flush_disconnect_is_recorded_as_client_disconnect' (75077261) panicked at operators/v4-transport/src/transport_tests.rs:463:17:
+assertion `left == right` failed
+  left: None
+ right: Some("CLIENT_DISCONNECT")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    transport_tests::tests::translator_tail_flush_disconnect_is_recorded_as_client_disconnect
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.21s
+
+error: test failed, to rerun pass `-p v4-transport --lib`

@@ -9,6 +9,45 @@ Date: 2027-01-02. Baseline `main` = `origin/main` = `178b7517ce043e2b0c1fe483ad8
 - (a) client projection: a committed Responses stream must end with a visible terminal failure frame and a normal body close. Owned by PR #1142 (merged `e427937a1e`); verified again on this main by the existing probes.
 - (b) durable classification: the terminal record must carry the typed upstream cause. This candidate covers (b).
 
+## Review rework round 3 (tail-flush disconnect)
+
+Reviewer round 3 accepted the four earlier items and blocked on one narrow path: `flush_stream_tail` discarded the disconnect result in three cases (`tx` already closed, `flush_tail_text` send failure, `translator.finish` send failure). `run_stream_forwarder` then left `client_gone` false, so a client closing during the EOF tail settled `terminal_error=None` and `driver_settle.rs:145-158` still logged `event=completed`.
+
+| # | Reviewer item | Resolution |
+| --- | --- | --- |
+| 1 | Propagate tail-flush disconnect; keep existing typed cause priority | `flush_stream_tail` returns `bool` (`false` for all three cases) at `stream_client.rs:195-203`; `run_stream_forwarder:240-242` sets `client_gone = true` when it returns false. `terminal_error` is still only written when `None` (`:243-245`), so an earlier read error or explicit SSE terminal cause keeps priority and is never overwritten by the tail result. |
+| 2 | Remove the last raw print in this path | The `translator finish chunk dropped on client close` `eprintln` is gone; the sanitized access-log owner remains the only emitter. File is now 396 LOC against the 400 cap. |
+| 3 | Real translator tail-flush red/green | Added `transport_tests.rs::translator_tail_flush_disconnect_is_recorded_as_client_disconnect`: a real loopback SSE upstream, a real `SseLineTranslator`, and a `finish()` that emits 64 syntactically complete frames ("TAIL#…") so the tail flush cannot complete. |
+
+Why this is deterministic and why the public harness is not the vehicle for the red: the forwarder is already inside `flush_stream_tail` when the client leaves, so the failing send happens after the receiver is dropped; the 64-frame tail guarantees the mpsc channel (capacity 32) is still blocked at that moment, which removes the timing race. The public harness cannot deterministically drop the client inside that window without adding artificial sleeps to production-shaped paths, so the narrow entry evidence is the transport-level loopback test plus a new positive public mode.
+
+Real red/green on the same test (`build-control/rework5-tail/`, committed under `docs/audits/evidence/2027-01-02-bug0054-tail-disconnect/`):
+
+| Tree | rc | Observed | Receipt |
+| --- | --- | --- | --- |
+| unmodified `15a1f34b28` `stream_client.rs` | 101 | `left: None / right: Some("CLIENT_DISCONNECT")` plus the old `translator finish chunk dropped on client close` print | `red-unit/unit.log` |
+| fixed tree | 0 | 18 v4-transport tests pass, including the new tail case | `green-unit/unit.log` |
+
+New positive public mode `relay-success` (`verify_sse_failure.py`, entry `openai-chat` against a Responses upstream) exercises the real relay translator, including its `finish()` tail frames, at the public entry. It asserts the client body keeps `"content":"probe"` before `"finish_reason":"stop"`, ends with `data: [DONE]`, and that the durable row stays `event=completed status=200 usage_out=2` with no `error_hint` — that is the success-regression guard for this change.
+
+## Gate matrix on the round-3 tree
+
+All on commit `c3b913b5c8` (`build-control/rework5-gates/`, committed under `docs/audits/evidence/2027-01-02-bug0054-tail-disconnect/`):
+
+| Gate | Result |
+| --- | --- |
+| `cargo test --workspace --lib --bins` | rc 0 (18 v4-transport tests) |
+| `cargo build -p v4-runtime --bin rccv4` | rc 0 |
+| AST gate `--root v4` | rc 0, `violation_count: 0`, max 691 |
+| `appsdk verify v4` | rc 0, `bloat_status: clean`, `zero_debt: true`, `shell_ratio: 0.24635` |
+| `appsdk verify .` | rc 0, `status: ok`, `requirements_version: 58` |
+| `table_tool.py check-standard --strict` | rc 0, `Findings: 0` |
+| `table_tool.py audit --live --check-code --strict` | rc 0 |
+| `chip-netlist build --strict` | rc 0, `zero_branch_errors: []` |
+| `verify-v4.sh all` | rc 0, `status: pass`, 44 checks, 50 mock requests (`run-20270102T112045Z-23901`) |
+
+Ten public probes on the fixed binary, all rc 0: `error`, `truncated`, `committed-error`, `coalesced-error`, `native-failure`, `mixed-newline`, `committed-truncated`, `client-disconnect`, `buffered` (`--stream false`), `relay-success`.
+
 ## Review rework round 2 (this revision)
 
 | # | Reviewer item | Resolution |
