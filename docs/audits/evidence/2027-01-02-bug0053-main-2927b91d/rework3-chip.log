@@ -1,0 +1,4446 @@
+{
+  "banned_reimpl_errors": [],
+  "chip_registry": [
+    {
+      "chip_id": "routecodex.v4.l0.fsm_transition",
+      "cold_policy": "V4L0FsmTransitionPolicy",
+      "effect": "Pure",
+      "in_port": "fsm-state-event-port",
+      "out_port": "fsm-transition-out-port",
+      "owner": "v4-ontology",
+      "sealed_ref": "",
+      "source": "operators/v4-ontology/src/registry.rs:77",
+      "tier": "L0"
+    },
+    {
+      "chip_id": "routecodex.v4.l0.decide_flag_pla",
+      "cold_policy": "V4L0FlagPlaPolicy",
+      "effect": "Pure",
+      "in_port": "flag-vector-port",
+      "out_port": "flag-decision-port",
+      "owner": "v4-ontology",
+      "sealed_ref": "",
+      "source": "operators/v4-ontology/src/registry.rs:77",
+      "tier": "L0"
+    },
+    {
+      "chip_id": "routecodex.v4.ontology.verify",
+      "cold_policy": "V4OntologyVerifyColdPolicy",
+      "effect": "Pure",
+      "in_port": "ontology-verify-input",
+      "out_port": "ontology-verify-summary",
+      "owner": "v4-ontology",
+      "sealed_ref": "",
+      "source": "operators/v4-ontology/src/registry.rs:77",
+      "tier": "L1"
+    },
+    {
+      "chip_id": "routecodex.v4.config.publish",
+      "cold_policy": "V4ConfigPublishColdPolicy",
+      "effect": "Pure",
+      "in_port": "config-raw-source",
+      "out_port": "config-manifest-result",
+      "owner": "v4-config",
+      "sealed_ref": "",
+      "source": "operators/v4-ontology/src/registry.rs:77",
+      "tier": "L1"
+    },
+    {
+      "chip_id": "routecodex.v4.config.auth_adjudicate",
+      "cold_policy": "V4ConfigAuthColdPolicy",
+      "effect": "Pure",
+      "in_port": "auth-entry-facts",
+      "out_port": "auth-admission-verdict",
+      "owner": "v4-config",
+      "sealed_ref": "",
+      "source": "operators/v4-ontology/src/registry.rs:77",
+      "tier": "L1"
+    },
+    {
+      "chip_id": "routecodex.v4.router.select_target",
+      "cold_policy": "V4RouterSelectColdPolicy",
+      "effect": "Pure",
+      "in_port": "route-select-input",
+      "out_port": "route-select-outcome",
+      "owner": "v4-router",
+      "sealed_ref": "",
+      "source": "operators/v4-ontology/src/registry.rs:77",
+      "tier": "L1"
+    },
+    {
+      "chip_id": "routecodex.v4.error.adjudicate",
+      "cold_policy": "V4ErrorAdjudicateColdPolicy",
+      "effect": "Pure",
+      "in_port": "error-source-facts",
+      "out_port": "error-settlement-outcome",
+      "owner": "v4-error",
+      "sealed_ref": "",
+      "source": "operators/v4-ontology/src/registry.rs:77",
+      "tier": "L1"
+    },
+    {
+      "chip_id": "routecodex.v4.protocol.settle_response",
+      "cold_policy": "V4ProtocolSettleColdPolicy",
+      "effect": "Pure",
+      "in_port": "raw-response-input",
+      "out_port": "delivery-settlement-outcome",
+      "owner": "v4-protocol",
+      "sealed_ref": "",
+      "source": "operators/v4-ontology/src/registry.rs:77",
+      "tier": "L1"
+    },
+    {
+      "chip_id": "routecodex.v4.protocol.project_request",
+      "cold_policy": "V4ProtocolProjectColdPolicy",
+      "effect": "Pure",
+      "in_port": "request-project-input",
+      "out_port": "request-project-output",
+      "owner": "v4-protocol",
+      "sealed_ref": "",
+      "source": "operators/v4-ontology/src/registry.rs:77",
+      "tier": "L1"
+    },
+    {
+      "chip_id": "routecodex.v4.protocol.harvest_tools",
+      "cold_policy": "V4ProtocolHarvestColdPolicy",
+      "effect": "Pure",
+      "in_port": "tool-harvest-input",
+      "out_port": "tool-harvest-output",
+      "owner": "v4-protocol",
+      "sealed_ref": "",
+      "source": "operators/v4-ontology/src/registry.rs:77",
+      "tier": "L1"
+    },
+    {
+      "chip_id": "routecodex.v4.compat.apply",
+      "cold_policy": "V4CompatApplyColdPolicy",
+      "effect": "Pure",
+      "in_port": "compat-apply-input",
+      "out_port": "compat-apply-output",
+      "owner": "v4-compat",
+      "sealed_ref": "",
+      "source": "operators/v4-ontology/src/registry.rs:77",
+      "tier": "L1"
+    },
+    {
+      "chip_id": "routecodex.v4.lifecycle.step",
+      "cold_policy": "V4LifecycleStepColdPolicy",
+      "effect": "Pure",
+      "in_port": "lifecycle-step-input",
+      "out_port": "lifecycle-step-output",
+      "owner": "v4-lifecycle",
+      "sealed_ref": "",
+      "source": "operators/v4-ontology/src/registry.rs:77",
+      "tier": "L1"
+    },
+    {
+      "chip_id": "routecodex.v4.config.synthesize_default_pool",
+      "cold_policy": "V4DefaultPoolSynthColdPolicy",
+      "effect": "Pure",
+      "in_port": "route-pools-facts",
+      "out_port": "default-pool-verdict",
+      "owner": "v4-config",
+      "sealed_ref": "",
+      "source": "operators/v4-ontology/src/registry.rs:77",
+      "tier": "L1"
+    },
+    {
+      "chip_id": "routecodex.v4.router.classify_route",
+      "cold_policy": "V4RouteClassifyColdPolicy",
+      "effect": "Pure",
+      "in_port": "route-classify-input",
+      "out_port": "route-classify-output",
+      "owner": "v4-router",
+      "sealed_ref": "",
+      "source": "operators/v4-ontology/src/registry.rs:77",
+      "tier": "L1"
+    },
+    {
+      "chip_id": "routecodex.v4.protocol.continuation_bind",
+      "cold_policy": "V4ContinuationBindColdPolicy",
+      "effect": "Pure",
+      "in_port": "continuation-bind-input",
+      "out_port": "continuation-bind-outcome",
+      "owner": "v4-protocol",
+      "sealed_ref": "",
+      "source": "operators/v4-ontology/src/registry.rs:77",
+      "tier": "L1"
+    },
+    {
+      "chip_id": "routecodex.v4.router.concurrency_admit",
+      "cold_policy": "V4ConcurrencyAdmitColdPolicy",
+      "effect": "Pure",
+      "in_port": "concurrency-admit-input",
+      "out_port": "concurrency-admit-outcome",
+      "owner": "v4-router",
+      "sealed_ref": "",
+      "source": "operators/v4-ontology/src/registry.rs:77",
+      "tier": "L1"
+    },
+    {
+      "chip_id": "routecodex.v4.router.turn_window_filter",
+      "cold_policy": "V4TurnWindowColdPolicy",
+      "effect": "Pure",
+      "in_port": "turn-window-input",
+      "out_port": "turn-window-outcome",
+      "owner": "v4-router",
+      "sealed_ref": "",
+      "source": "operators/v4-ontology/src/registry.rs:77",
+      "tier": "L1"
+    }
+  ],
+  "circuit_pure_files": [
+    "config/v4-config/src/auth_circuit.rs",
+    "config/v4-config/src/compiled.rs",
+    "config/v4-config/src/compiled_server.rs",
+    "config/v4-config/src/lib.rs",
+    "config/v4-config/src/manifest.rs",
+    "config/v4-config/src/publish_circuit.rs",
+    "config/v4-config/src/schema.rs",
+    "config/v4-config/src/schema_meta.rs",
+    "config/v4-config/src/synth_circuit.rs",
+    "config/v4-config/src/tables.rs",
+    "operators/v4-compat/src/apply_circuit.rs",
+    "operators/v4-compat/src/lib.rs",
+    "operators/v4-compat/src/profiles.rs",
+    "operators/v4-compat/src/restore.rs",
+    "operators/v4-compat/src/sanitize.rs",
+    "operators/v4-error/src/adjudicate_circuit.rs",
+    "operators/v4-error/src/backoff_policy.rs",
+    "operators/v4-error/src/lib.rs",
+    "operators/v4-lifecycle/src/lib.rs",
+    "operators/v4-lifecycle/src/step_circuit.rs",
+    "operators/v4-lifecycle/src/supervisor_plan.rs",
+    "operators/v4-ontology/src/l0.rs",
+    "operators/v4-ontology/src/lib.rs",
+    "operators/v4-ontology/src/registry.rs",
+    "operators/v4-ontology/src/sealed.rs",
+    "operators/v4-ontology/src/states/config_manifest.rs",
+    "operators/v4-ontology/src/states/execution.rs",
+    "operators/v4-ontology/src/states/lifecycle.rs",
+    "operators/v4-ontology/src/states/mod.rs",
+    "operators/v4-ontology/src/states/routing.rs",
+    "operators/v4-ontology/src/states/settlement.rs",
+    "operators/v4-protocol/src/chat_settle.rs",
+    "operators/v4-protocol/src/client_project.rs",
+    "operators/v4-protocol/src/client_project_dialects.rs",
+    "operators/v4-protocol/src/client_project_responses.rs",
+    "operators/v4-protocol/src/content_parts.rs",
+    "operators/v4-protocol/src/content_project.rs",
+    "operators/v4-protocol/src/continuation_circuit.rs",
+    "operators/v4-protocol/src/lib.rs",
+    "operators/v4-protocol/src/proto_tables.rs",
+    "operators/v4-protocol/src/relay_codec.rs",
+    "operators/v4-protocol/src/relay_emit.rs",
+    "operators/v4-protocol/src/request_project.rs",
+    "operators/v4-protocol/src/resp_norm.rs",
+    "operators/v4-protocol/src/stream_decode.rs",
+    "operators/v4-protocol/src/stream_encode.rs",
+    "operators/v4-protocol/src/stream_translate.rs",
+    "operators/v4-protocol/src/tool_harvest.rs",
+    "operators/v4-router/src/classify_circuit.rs",
+    "operators/v4-router/src/concurrency_circuit.rs",
+    "operators/v4-router/src/lib.rs",
+    "operators/v4-router/src/rotation_circuit.rs",
+    "operators/v4-router/src/select_circuit.rs",
+    "operators/v4-transport/src/lib.rs",
+    "operators/v4-transport/src/sse_fold.rs",
+    "operators/v4-transport/src/sse_fold_events.rs",
+    "operators/v4-transport/src/stream_observe.rs",
+    "operators/v4-transport/src/stream_usage.rs",
+    "skeleton/v4-runtime/src/access_log_format.rs",
+    "skeleton/v4-runtime/src/candidate_plan.rs",
+    "skeleton/v4-runtime/src/cli_args.rs",
+    "skeleton/v4-runtime/src/console_meta.rs",
+    "skeleton/v4-runtime/src/driver_pipe.rs",
+    "skeleton/v4-runtime/src/lib.rs",
+    "skeleton/v4-runtime/src/provider_toml.rs",
+    "skeleton/v4-runtime/src/route_expand.rs",
+    "skeleton/v4-runtime/src/sample_redact.rs",
+    "skeleton/v4-runtime/src/watch_format.rs",
+    "skeleton/v4-runtime/src/watch_render.rs",
+    "skeleton/v4-runtime/src/webui_views.rs"
+  ],
+  "circuits": [
+    {
+      "chips": [
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.l0.decide_flag_pla",
+          "in_port": "auth_entry_facts",
+          "out_port": "auth_admission_verdict",
+          "step_fn": "auth_eval_pla_01"
+        },
+        {
+          "effect": "Pure",
+          "id": "auth_map_verdict_02",
+          "in_port": "auth_admission_verdict",
+          "out_port": "auth_admission_result",
+          "step_fn": "auth_map_verdict_02"
+        }
+      ],
+      "cold_input": "()",
+      "compiled_macro": true,
+      "entry_port": "auth_entry_facts",
+      "exit_port": "auth_admission_result",
+      "file": "config/v4-config/src/auth_circuit.rs",
+      "fn": "routecodex.v4.config.auth_adjudicate",
+      "id": "routecodex.v4.config.auth_adjudicate",
+      "language": "rust",
+      "line": 87,
+      "topo_order": [
+        "routecodex.v4.l0.decide_flag_pla",
+        "auth_map_verdict_02"
+      ],
+      "wasm_calls": [],
+      "wires": [
+        {
+          "from": "auth_entry_facts",
+          "port": "auth_entry_facts",
+          "to": "routecodex.v4.l0.decide_flag_pla"
+        },
+        {
+          "from": "routecodex.v4.l0.decide_flag_pla",
+          "port": "auth_admission_verdict",
+          "to": "auth_map_verdict_02"
+        },
+        {
+          "from": "auth_map_verdict_02",
+          "port": "auth_admission_result",
+          "to": "auth_admission_result"
+        }
+      ]
+    },
+    {
+      "chips": [
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.l0.fsm_transition",
+          "in_port": "config_raw_source",
+          "out_port": "config_parsed",
+          "step_fn": "parse_config_02"
+        },
+        {
+          "effect": "Pure",
+          "id": "validate_config_03",
+          "in_port": "config_parsed",
+          "out_port": "config_schema_validated",
+          "step_fn": "validate_config_03"
+        },
+        {
+          "effect": "Pure",
+          "id": "build_config_04",
+          "in_port": "config_schema_validated",
+          "out_port": "config_resource_registry",
+          "step_fn": "build_config_04"
+        },
+        {
+          "effect": "Pure",
+          "id": "publish_config_05",
+          "in_port": "config_resource_registry",
+          "out_port": "config_manifest_result",
+          "step_fn": "publish_config_05"
+        }
+      ],
+      "cold_input": "()",
+      "compiled_macro": true,
+      "entry_port": "config_raw_source",
+      "exit_port": "config_manifest_result",
+      "file": "config/v4-config/src/publish_circuit.rs",
+      "fn": "routecodex.v4.config.publish",
+      "id": "routecodex.v4.config.publish",
+      "language": "rust",
+      "line": 372,
+      "topo_order": [
+        "routecodex.v4.l0.fsm_transition",
+        "validate_config_03",
+        "build_config_04",
+        "publish_config_05"
+      ],
+      "wasm_calls": [],
+      "wires": [
+        {
+          "from": "config_raw_source",
+          "port": "config_raw_source",
+          "to": "routecodex.v4.l0.fsm_transition"
+        },
+        {
+          "from": "routecodex.v4.l0.fsm_transition",
+          "port": "config_parsed",
+          "to": "validate_config_03"
+        },
+        {
+          "from": "validate_config_03",
+          "port": "config_schema_validated",
+          "to": "build_config_04"
+        },
+        {
+          "from": "build_config_04",
+          "port": "config_resource_registry",
+          "to": "publish_config_05"
+        },
+        {
+          "from": "publish_config_05",
+          "port": "config_manifest_result",
+          "to": "config_manifest_result"
+        }
+      ]
+    },
+    {
+      "chips": [
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.l0.decide_flag_pla",
+          "in_port": "route-pools-facts",
+          "out_port": "default-pool-pla-verdict",
+          "step_fn": "synth_eval_pla_01"
+        },
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.l0.fsm_transition",
+          "in_port": "default-pool-pla-verdict",
+          "out_port": "default-pool-verdict",
+          "step_fn": "synth_probe_fsm_02"
+        }
+      ],
+      "cold_input": "()",
+      "compiled_macro": true,
+      "entry_port": "route-pools-facts",
+      "exit_port": "default-pool-verdict",
+      "file": "config/v4-config/src/synth_circuit.rs",
+      "fn": "routecodex.v4.config.synthesize_default_pool",
+      "id": "routecodex.v4.config.synthesize_default_pool",
+      "language": "rust",
+      "line": 101,
+      "topo_order": [
+        "routecodex.v4.l0.decide_flag_pla",
+        "routecodex.v4.l0.fsm_transition"
+      ],
+      "wasm_calls": [],
+      "wires": [
+        {
+          "from": "route-pools-facts",
+          "port": "route-pools-facts",
+          "to": "routecodex.v4.l0.decide_flag_pla"
+        },
+        {
+          "from": "routecodex.v4.l0.decide_flag_pla",
+          "port": "default-pool-pla-verdict",
+          "to": "routecodex.v4.l0.fsm_transition"
+        },
+        {
+          "from": "routecodex.v4.l0.fsm_transition",
+          "port": "default-pool-verdict",
+          "to": "default-pool-verdict"
+        }
+      ]
+    },
+    {
+      "chips": [
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.l0.decide_flag_pla",
+          "in_port": "compat-apply-input",
+          "out_port": "compat-profile-resolved",
+          "step_fn": "step_select_profile"
+        },
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.compat.apply_rules",
+          "in_port": "compat-profile-resolved",
+          "out_port": "compat-apply-output",
+          "step_fn": "step_apply_rules"
+        }
+      ],
+      "cold_input": "()",
+      "compiled_macro": true,
+      "entry_port": "compat-apply-input",
+      "exit_port": "compat-apply-output",
+      "file": "operators/v4-compat/src/apply_circuit.rs",
+      "fn": "routecodex.v4.compat.apply",
+      "id": "routecodex.v4.compat.apply",
+      "language": "rust",
+      "line": 220,
+      "topo_order": [
+        "routecodex.v4.l0.decide_flag_pla",
+        "routecodex.v4.compat.apply_rules"
+      ],
+      "wasm_calls": [],
+      "wires": [
+        {
+          "from": "compat-apply-input",
+          "port": "compat-apply-input",
+          "to": "routecodex.v4.l0.decide_flag_pla"
+        },
+        {
+          "from": "routecodex.v4.l0.decide_flag_pla",
+          "port": "compat-profile-resolved",
+          "to": "routecodex.v4.compat.apply_rules"
+        },
+        {
+          "from": "routecodex.v4.compat.apply_rules",
+          "port": "compat-apply-output",
+          "to": "compat-apply-output"
+        }
+      ]
+    },
+    {
+      "chips": [
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.l0.decide_flag_pla",
+          "in_port": "error-source-facts",
+          "out_port": "error-plan-classified",
+          "step_fn": "step_classify_error_plan"
+        },
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.l0.fsm_transition",
+          "in_port": "error-plan-classified",
+          "out_port": "error-settlement-outcome",
+          "step_fn": "step_settle_error_outcome"
+        }
+      ],
+      "cold_input": "()",
+      "compiled_macro": true,
+      "entry_port": "error-source-facts",
+      "exit_port": "error-settlement-outcome",
+      "file": "operators/v4-error/src/adjudicate_circuit.rs",
+      "fn": "routecodex.v4.error.adjudicate",
+      "id": "routecodex.v4.error.adjudicate",
+      "language": "rust",
+      "line": 289,
+      "topo_order": [
+        "routecodex.v4.l0.decide_flag_pla",
+        "routecodex.v4.l0.fsm_transition"
+      ],
+      "wasm_calls": [],
+      "wires": [
+        {
+          "from": "error-source-facts",
+          "port": "error-source-facts",
+          "to": "routecodex.v4.l0.decide_flag_pla"
+        },
+        {
+          "from": "routecodex.v4.l0.decide_flag_pla",
+          "port": "error-plan-classified",
+          "to": "routecodex.v4.l0.fsm_transition"
+        },
+        {
+          "from": "routecodex.v4.l0.fsm_transition",
+          "port": "error-settlement-outcome",
+          "to": "error-settlement-outcome"
+        }
+      ]
+    },
+    {
+      "chips": [
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.l0.decide_flag_pla",
+          "in_port": "lifecycle-step-input",
+          "out_port": "lifecycle-gate-evaluated",
+          "step_fn": "step_eval_restart_gate"
+        },
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.l0.fsm_transition",
+          "in_port": "lifecycle-gate-evaluated",
+          "out_port": "lifecycle-step-output",
+          "step_fn": "step_apply_lifecycle_fsm"
+        }
+      ],
+      "cold_input": "()",
+      "compiled_macro": true,
+      "entry_port": "lifecycle-step-input",
+      "exit_port": "lifecycle-step-output",
+      "file": "operators/v4-lifecycle/src/step_circuit.rs",
+      "fn": "routecodex.v4.lifecycle.step",
+      "id": "routecodex.v4.lifecycle.step",
+      "language": "rust",
+      "line": 227,
+      "topo_order": [
+        "routecodex.v4.l0.decide_flag_pla",
+        "routecodex.v4.l0.fsm_transition"
+      ],
+      "wasm_calls": [],
+      "wires": [
+        {
+          "from": "lifecycle-step-input",
+          "port": "lifecycle-step-input",
+          "to": "routecodex.v4.l0.decide_flag_pla"
+        },
+        {
+          "from": "routecodex.v4.l0.decide_flag_pla",
+          "port": "lifecycle-gate-evaluated",
+          "to": "routecodex.v4.l0.fsm_transition"
+        },
+        {
+          "from": "routecodex.v4.l0.fsm_transition",
+          "port": "lifecycle-step-output",
+          "to": "lifecycle-step-output"
+        }
+      ]
+    },
+    {
+      "chips": [
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.l0.decide_flag_pla",
+          "in_port": "ontology-verify-input",
+          "out_port": "ontology-flags-ok",
+          "step_fn": "step_check_ontology_flags"
+        },
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.l0.fsm_transition",
+          "in_port": "ontology-flags-ok",
+          "out_port": "ontology-fsm-parsed",
+          "step_fn": "step_advance_manifest_probe"
+        },
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.ontology.emit_summary",
+          "in_port": "ontology-fsm-parsed",
+          "out_port": "ontology-verify-summary",
+          "step_fn": "step_emit_ontology_summary"
+        }
+      ],
+      "cold_input": "()",
+      "compiled_macro": true,
+      "entry_port": "ontology-verify-input",
+      "exit_port": "ontology-verify-summary",
+      "file": "operators/v4-ontology/src/registry.rs",
+      "fn": "routecodex.v4.ontology.verify",
+      "id": "routecodex.v4.ontology.verify",
+      "language": "rust",
+      "line": 209,
+      "topo_order": [
+        "routecodex.v4.l0.decide_flag_pla",
+        "routecodex.v4.l0.fsm_transition",
+        "routecodex.v4.ontology.emit_summary"
+      ],
+      "wasm_calls": [],
+      "wires": [
+        {
+          "from": "ontology-verify-input",
+          "port": "ontology-verify-input",
+          "to": "routecodex.v4.l0.decide_flag_pla"
+        },
+        {
+          "from": "routecodex.v4.l0.decide_flag_pla",
+          "port": "ontology-flags-ok",
+          "to": "routecodex.v4.l0.fsm_transition"
+        },
+        {
+          "from": "routecodex.v4.l0.fsm_transition",
+          "port": "ontology-fsm-parsed",
+          "to": "routecodex.v4.ontology.emit_summary"
+        },
+        {
+          "from": "routecodex.v4.ontology.emit_summary",
+          "port": "ontology-verify-summary",
+          "to": "ontology-verify-summary"
+        }
+      ]
+    },
+    {
+      "chips": [
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.l0.decide_flag_pla",
+          "in_port": "raw-response-input",
+          "out_port": "deliverability-verdict",
+          "step_fn": "step_decide_deliverability"
+        },
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.l0.fsm_transition",
+          "in_port": "deliverability-verdict",
+          "out_port": "delivery-settlement-outcome",
+          "step_fn": "step_advance_and_project"
+        }
+      ],
+      "cold_input": "()",
+      "compiled_macro": true,
+      "entry_port": "raw-response-input",
+      "exit_port": "delivery-settlement-outcome",
+      "file": "operators/v4-protocol/src/chat_settle.rs",
+      "fn": "routecodex.v4.protocol.settle_response",
+      "id": "routecodex.v4.protocol.settle_response",
+      "language": "rust",
+      "line": 382,
+      "topo_order": [
+        "routecodex.v4.l0.decide_flag_pla",
+        "routecodex.v4.l0.fsm_transition"
+      ],
+      "wasm_calls": [],
+      "wires": [
+        {
+          "from": "raw-response-input",
+          "port": "raw-response-input",
+          "to": "routecodex.v4.l0.decide_flag_pla"
+        },
+        {
+          "from": "routecodex.v4.l0.decide_flag_pla",
+          "port": "deliverability-verdict",
+          "to": "routecodex.v4.l0.fsm_transition"
+        },
+        {
+          "from": "routecodex.v4.l0.fsm_transition",
+          "port": "delivery-settlement-outcome",
+          "to": "delivery-settlement-outcome"
+        }
+      ]
+    },
+    {
+      "chips": [
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.l0.decide_flag_pla",
+          "in_port": "continuation-bind-input",
+          "out_port": "continuation-bind-verdict",
+          "step_fn": "step_decide_continuation"
+        },
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.l0.fsm_transition",
+          "in_port": "continuation-bind-verdict",
+          "out_port": "continuation-bind-outcome",
+          "step_fn": "step_advance_continuation"
+        }
+      ],
+      "cold_input": "()",
+      "compiled_macro": true,
+      "entry_port": "continuation-bind-input",
+      "exit_port": "continuation-bind-outcome",
+      "file": "operators/v4-protocol/src/continuation_circuit.rs",
+      "fn": "routecodex.v4.protocol.continuation_bind",
+      "id": "routecodex.v4.protocol.continuation_bind",
+      "language": "rust",
+      "line": 225,
+      "topo_order": [
+        "routecodex.v4.l0.decide_flag_pla",
+        "routecodex.v4.l0.fsm_transition"
+      ],
+      "wasm_calls": [],
+      "wires": [
+        {
+          "from": "continuation-bind-input",
+          "port": "continuation-bind-input",
+          "to": "routecodex.v4.l0.decide_flag_pla"
+        },
+        {
+          "from": "routecodex.v4.l0.decide_flag_pla",
+          "port": "continuation-bind-verdict",
+          "to": "routecodex.v4.l0.fsm_transition"
+        },
+        {
+          "from": "routecodex.v4.l0.fsm_transition",
+          "port": "continuation-bind-outcome",
+          "to": "continuation-bind-outcome"
+        }
+      ]
+    },
+    {
+      "chips": [
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.l0.decide_flag_pla",
+          "in_port": "request-project-input",
+          "out_port": "execution-mode-verdict",
+          "step_fn": "step_decide_mode"
+        },
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.l0.fsm_transition",
+          "in_port": "execution-mode-verdict",
+          "out_port": "request-project-output",
+          "step_fn": "step_normalize_and_project"
+        }
+      ],
+      "cold_input": "()",
+      "compiled_macro": true,
+      "entry_port": "request-project-input",
+      "exit_port": "request-project-output",
+      "file": "operators/v4-protocol/src/request_project.rs",
+      "fn": "routecodex.v4.protocol.project_request",
+      "id": "routecodex.v4.protocol.project_request",
+      "language": "rust",
+      "line": 142,
+      "topo_order": [
+        "routecodex.v4.l0.decide_flag_pla",
+        "routecodex.v4.l0.fsm_transition"
+      ],
+      "wasm_calls": [],
+      "wires": [
+        {
+          "from": "request-project-input",
+          "port": "request-project-input",
+          "to": "routecodex.v4.l0.decide_flag_pla"
+        },
+        {
+          "from": "routecodex.v4.l0.decide_flag_pla",
+          "port": "execution-mode-verdict",
+          "to": "routecodex.v4.l0.fsm_transition"
+        },
+        {
+          "from": "routecodex.v4.l0.fsm_transition",
+          "port": "request-project-output",
+          "to": "request-project-output"
+        }
+      ]
+    },
+    {
+      "chips": [
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.l0.decide_flag_pla",
+          "in_port": "tool-harvest-input",
+          "out_port": "tool-harvest-verdict",
+          "step_fn": "step_decide_harvest"
+        },
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.l0.fsm_transition",
+          "in_port": "tool-harvest-verdict",
+          "out_port": "tool-harvest-output",
+          "step_fn": "step_transition_harvest"
+        }
+      ],
+      "cold_input": "()",
+      "compiled_macro": true,
+      "entry_port": "tool-harvest-input",
+      "exit_port": "tool-harvest-output",
+      "file": "operators/v4-protocol/src/tool_harvest.rs",
+      "fn": "routecodex.v4.protocol.harvest_tools",
+      "id": "routecodex.v4.protocol.harvest_tools",
+      "language": "rust",
+      "line": 365,
+      "topo_order": [
+        "routecodex.v4.l0.decide_flag_pla",
+        "routecodex.v4.l0.fsm_transition"
+      ],
+      "wasm_calls": [],
+      "wires": [
+        {
+          "from": "tool-harvest-input",
+          "port": "tool-harvest-input",
+          "to": "routecodex.v4.l0.decide_flag_pla"
+        },
+        {
+          "from": "routecodex.v4.l0.decide_flag_pla",
+          "port": "tool-harvest-verdict",
+          "to": "routecodex.v4.l0.fsm_transition"
+        },
+        {
+          "from": "routecodex.v4.l0.fsm_transition",
+          "port": "tool-harvest-output",
+          "to": "tool-harvest-output"
+        }
+      ]
+    },
+    {
+      "chips": [
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.l0.decide_flag_pla",
+          "in_port": "route-classify-input",
+          "out_port": "route-pool-class",
+          "step_fn": "step_classify_pool"
+        },
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.l0.fsm_transition",
+          "in_port": "route-pool-class",
+          "out_port": "route-classify-output",
+          "step_fn": "step_transition_and_resolve_pools"
+        }
+      ],
+      "cold_input": "()",
+      "compiled_macro": true,
+      "entry_port": "route-classify-input",
+      "exit_port": "route-classify-output",
+      "file": "operators/v4-router/src/classify_circuit.rs",
+      "fn": "routecodex.v4.router.classify_route",
+      "id": "routecodex.v4.router.classify_route",
+      "language": "rust",
+      "line": 306,
+      "topo_order": [
+        "routecodex.v4.l0.decide_flag_pla",
+        "routecodex.v4.l0.fsm_transition"
+      ],
+      "wasm_calls": [],
+      "wires": [
+        {
+          "from": "route-classify-input",
+          "port": "route-classify-input",
+          "to": "routecodex.v4.l0.decide_flag_pla"
+        },
+        {
+          "from": "routecodex.v4.l0.decide_flag_pla",
+          "port": "route-pool-class",
+          "to": "routecodex.v4.l0.fsm_transition"
+        },
+        {
+          "from": "routecodex.v4.l0.fsm_transition",
+          "port": "route-classify-output",
+          "to": "route-classify-output"
+        }
+      ]
+    },
+    {
+      "chips": [
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.l0.decide_flag_pla",
+          "in_port": "concurrency-admit-input",
+          "out_port": "concurrency-admit-verdict",
+          "step_fn": "step_decide_admission"
+        },
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.l0.fsm_transition",
+          "in_port": "concurrency-admit-verdict",
+          "out_port": "concurrency-slot-transitioned",
+          "step_fn": "step_advance_slot_fsm"
+        },
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.router.concurrency_admit",
+          "in_port": "concurrency-slot-transitioned",
+          "out_port": "concurrency-admit-outcome",
+          "step_fn": "step_project_wait_outcome"
+        }
+      ],
+      "cold_input": "()",
+      "compiled_macro": true,
+      "entry_port": "concurrency-admit-input",
+      "exit_port": "concurrency-admit-outcome",
+      "file": "operators/v4-router/src/concurrency_circuit.rs",
+      "fn": "routecodex.v4.router.concurrency_admit",
+      "id": "routecodex.v4.router.concurrency_admit",
+      "language": "rust",
+      "line": 183,
+      "topo_order": [
+        "routecodex.v4.l0.decide_flag_pla",
+        "routecodex.v4.l0.fsm_transition",
+        "routecodex.v4.router.concurrency_admit"
+      ],
+      "wasm_calls": [],
+      "wires": [
+        {
+          "from": "concurrency-admit-input",
+          "port": "concurrency-admit-input",
+          "to": "routecodex.v4.l0.decide_flag_pla"
+        },
+        {
+          "from": "routecodex.v4.l0.decide_flag_pla",
+          "port": "concurrency-admit-verdict",
+          "to": "routecodex.v4.l0.fsm_transition"
+        },
+        {
+          "from": "routecodex.v4.l0.fsm_transition",
+          "port": "concurrency-slot-transitioned",
+          "to": "routecodex.v4.router.concurrency_admit"
+        },
+        {
+          "from": "routecodex.v4.router.concurrency_admit",
+          "port": "concurrency-admit-outcome",
+          "to": "concurrency-admit-outcome"
+        }
+      ]
+    },
+    {
+      "chips": [
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.l0.decide_flag_pla",
+          "in_port": "turn-window-input",
+          "out_port": "turn-window-verdict",
+          "step_fn": "step_decide_turn_window"
+        },
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.l0.fsm_transition",
+          "in_port": "turn-window-verdict",
+          "out_port": "turn-window-health-stepped",
+          "step_fn": "step_transition_health_for_window"
+        },
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.router.turn_window_filter",
+          "in_port": "turn-window-health-stepped",
+          "out_port": "turn-window-outcome",
+          "step_fn": "step_slice_rotation_window"
+        }
+      ],
+      "cold_input": "()",
+      "compiled_macro": true,
+      "entry_port": "turn-window-input",
+      "exit_port": "turn-window-outcome",
+      "file": "operators/v4-router/src/rotation_circuit.rs",
+      "fn": "routecodex.v4.router.turn_window_filter",
+      "id": "routecodex.v4.router.turn_window_filter",
+      "language": "rust",
+      "line": 181,
+      "topo_order": [
+        "routecodex.v4.l0.decide_flag_pla",
+        "routecodex.v4.l0.fsm_transition",
+        "routecodex.v4.router.turn_window_filter"
+      ],
+      "wasm_calls": [],
+      "wires": [
+        {
+          "from": "turn-window-input",
+          "port": "turn-window-input",
+          "to": "routecodex.v4.l0.decide_flag_pla"
+        },
+        {
+          "from": "routecodex.v4.l0.decide_flag_pla",
+          "port": "turn-window-verdict",
+          "to": "routecodex.v4.l0.fsm_transition"
+        },
+        {
+          "from": "routecodex.v4.l0.fsm_transition",
+          "port": "turn-window-health-stepped",
+          "to": "routecodex.v4.router.turn_window_filter"
+        },
+        {
+          "from": "routecodex.v4.router.turn_window_filter",
+          "port": "turn-window-outcome",
+          "to": "turn-window-outcome"
+        }
+      ]
+    },
+    {
+      "chips": [
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.l0.decide_flag_pla",
+          "in_port": "route-select-input",
+          "out_port": "eligible-candidate-opt",
+          "step_fn": "step_filter_eligible_candidate"
+        },
+        {
+          "effect": "Pure",
+          "id": "routecodex.v4.l0.fsm_transition",
+          "in_port": "eligible-candidate-opt",
+          "out_port": "route-select-outcome",
+          "step_fn": "step_lease_and_mint_dispatch"
+        }
+      ],
+      "cold_input": "()",
+      "compiled_macro": true,
+      "entry_port": "route-select-input",
+      "exit_port": "route-select-outcome",
+      "file": "operators/v4-router/src/select_circuit.rs",
+      "fn": "routecodex.v4.router.select_target",
+      "id": "routecodex.v4.router.select_target",
+      "language": "rust",
+      "line": 271,
+      "topo_order": [
+        "routecodex.v4.l0.decide_flag_pla",
+        "routecodex.v4.l0.fsm_transition"
+      ],
+      "wasm_calls": [],
+      "wires": [
+        {
+          "from": "route-select-input",
+          "port": "route-select-input",
+          "to": "routecodex.v4.l0.decide_flag_pla"
+        },
+        {
+          "from": "routecodex.v4.l0.decide_flag_pla",
+          "port": "eligible-candidate-opt",
+          "to": "routecodex.v4.l0.fsm_transition"
+        },
+        {
+          "from": "routecodex.v4.l0.fsm_transition",
+          "port": "route-select-outcome",
+          "to": "route-select-outcome"
+        }
+      ]
+    }
+  ],
+  "file_index": {
+    "config/v4-config/src/auth_circuit.rs": {
+      "circuits": [
+        "routecodex.v4.config.auth_adjudicate"
+      ],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "config/v4-config/src/compiled.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "config/v4-config/src/compiled_server.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "config/v4-config/src/lib.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "config/v4-config/src/manifest.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "config/v4-config/src/publish_circuit.rs": {
+      "circuits": [
+        "routecodex.v4.config.publish"
+      ],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "config/v4-config/src/schema.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "config/v4-config/src/schema_meta.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "config/v4-config/src/synth_circuit.rs": {
+      "circuits": [
+        "routecodex.v4.config.synthesize_default_pool"
+      ],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "config/v4-config/src/tables.rs": {
+      "circuits": [],
+      "tables": [
+        "decisions",
+        "decisions",
+        "decisions",
+        "decisions",
+        "decisions",
+        "decisions",
+        "decisions",
+        "decisions",
+        "decisions",
+        "decisions",
+        "protocols",
+        "protocols",
+        "protocols",
+        "protocols",
+        "protocols"
+      ],
+      "wasm_chips": []
+    },
+    "operators/v4-compat/src/apply_circuit.rs": {
+      "circuits": [
+        "routecodex.v4.compat.apply"
+      ],
+      "tables": [
+        "decisions",
+        "decisions",
+        "decisions"
+      ],
+      "wasm_chips": []
+    },
+    "operators/v4-compat/src/lib.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-compat/src/profiles.rs": {
+      "circuits": [],
+      "tables": [
+        "protocols",
+        "protocols",
+        "protocols",
+        "protocols",
+        "protocols",
+        "protocols",
+        "protocols",
+        "protocols"
+      ],
+      "wasm_chips": []
+    },
+    "operators/v4-compat/src/restore.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-compat/src/sanitize.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-error/src/adjudicate_circuit.rs": {
+      "circuits": [
+        "routecodex.v4.error.adjudicate"
+      ],
+      "tables": [
+        "decisions",
+        "decisions",
+        "decisions",
+        "decisions",
+        "decisions"
+      ],
+      "wasm_chips": []
+    },
+    "operators/v4-error/src/backoff_policy.rs": {
+      "circuits": [],
+      "tables": [
+        "decisions",
+        "decisions",
+        "decisions",
+        "decisions",
+        "decisions",
+        "decisions"
+      ],
+      "wasm_chips": []
+    },
+    "operators/v4-error/src/lib.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-lifecycle/src/lib.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-lifecycle/src/step_circuit.rs": {
+      "circuits": [
+        "routecodex.v4.lifecycle.step"
+      ],
+      "tables": [
+        "decisions",
+        "decisions",
+        "decisions"
+      ],
+      "wasm_chips": []
+    },
+    "operators/v4-lifecycle/src/supervisor_plan.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-ontology/src/l0.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-ontology/src/lib.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-ontology/src/registry.rs": {
+      "circuits": [
+        "routecodex.v4.ontology.verify"
+      ],
+      "tables": [
+        "chips",
+        "chips",
+        "chips",
+        "chips",
+        "chips",
+        "chips",
+        "chips",
+        "chips",
+        "chips",
+        "chips",
+        "chips",
+        "chips",
+        "chips",
+        "chips",
+        "chips",
+        "chips",
+        "chips",
+        "decisions",
+        "objects",
+        "objects",
+        "objects",
+        "objects",
+        "objects",
+        "objects",
+        "objects",
+        "objects",
+        "objects",
+        "objects",
+        "relations",
+        "relations",
+        "relations",
+        "relations",
+        "relations",
+        "relations",
+        "relations",
+        "relations",
+        "relations",
+        "relations",
+        "relations",
+        "relations",
+        "relations"
+      ],
+      "wasm_chips": []
+    },
+    "operators/v4-ontology/src/sealed.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-ontology/src/states/config_manifest.rs": {
+      "circuits": [],
+      "tables": [
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions"
+      ],
+      "wasm_chips": []
+    },
+    "operators/v4-ontology/src/states/execution.rs": {
+      "circuits": [],
+      "tables": [
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions"
+      ],
+      "wasm_chips": []
+    },
+    "operators/v4-ontology/src/states/lifecycle.rs": {
+      "circuits": [],
+      "tables": [
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions"
+      ],
+      "wasm_chips": []
+    },
+    "operators/v4-ontology/src/states/mod.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-ontology/src/states/routing.rs": {
+      "circuits": [],
+      "tables": [
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions"
+      ],
+      "wasm_chips": []
+    },
+    "operators/v4-ontology/src/states/settlement.rs": {
+      "circuits": [],
+      "tables": [
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions",
+        "transitions"
+      ],
+      "wasm_chips": []
+    },
+    "operators/v4-protocol/src/chat_settle.rs": {
+      "circuits": [
+        "routecodex.v4.protocol.settle_response"
+      ],
+      "tables": [
+        "decisions",
+        "decisions",
+        "decisions",
+        "decisions",
+        "decisions"
+      ],
+      "wasm_chips": []
+    },
+    "operators/v4-protocol/src/client_project.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-protocol/src/client_project_dialects.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-protocol/src/client_project_responses.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-protocol/src/content_parts.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-protocol/src/content_project.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-protocol/src/continuation_circuit.rs": {
+      "circuits": [
+        "routecodex.v4.protocol.continuation_bind"
+      ],
+      "tables": [
+        "decisions",
+        "decisions",
+        "decisions",
+        "decisions",
+        "decisions"
+      ],
+      "wasm_chips": []
+    },
+    "operators/v4-protocol/src/lib.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-protocol/src/proto_tables.rs": {
+      "circuits": [],
+      "tables": [
+        "decisions",
+        "decisions",
+        "protocols",
+        "protocols",
+        "protocols",
+        "protocols"
+      ],
+      "wasm_chips": []
+    },
+    "operators/v4-protocol/src/relay_codec.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-protocol/src/relay_emit.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-protocol/src/request_project.rs": {
+      "circuits": [
+        "routecodex.v4.protocol.project_request"
+      ],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-protocol/src/resp_norm.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-protocol/src/stream_decode.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-protocol/src/stream_encode.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-protocol/src/stream_translate.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-protocol/src/tool_harvest.rs": {
+      "circuits": [
+        "routecodex.v4.protocol.harvest_tools"
+      ],
+      "tables": [
+        "decisions",
+        "decisions",
+        "decisions",
+        "decisions"
+      ],
+      "wasm_chips": []
+    },
+    "operators/v4-router/src/classify_circuit.rs": {
+      "circuits": [
+        "routecodex.v4.router.classify_route"
+      ],
+      "tables": [
+        "decisions",
+        "decisions",
+        "decisions",
+        "decisions",
+        "decisions",
+        "decisions"
+      ],
+      "wasm_chips": []
+    },
+    "operators/v4-router/src/concurrency_circuit.rs": {
+      "circuits": [
+        "routecodex.v4.router.concurrency_admit"
+      ],
+      "tables": [
+        "decisions",
+        "decisions",
+        "decisions",
+        "decisions",
+        "decisions"
+      ],
+      "wasm_chips": []
+    },
+    "operators/v4-router/src/lib.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-router/src/rotation_circuit.rs": {
+      "circuits": [
+        "routecodex.v4.router.turn_window_filter"
+      ],
+      "tables": [
+        "decisions",
+        "decisions",
+        "decisions",
+        "decisions",
+        "decisions"
+      ],
+      "wasm_chips": []
+    },
+    "operators/v4-router/src/select_circuit.rs": {
+      "circuits": [
+        "routecodex.v4.router.select_target"
+      ],
+      "tables": [
+        "decisions",
+        "decisions",
+        "decisions",
+        "decisions"
+      ],
+      "wasm_chips": []
+    },
+    "operators/v4-transport/src/lib.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-transport/src/sse_fold.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-transport/src/sse_fold_events.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-transport/src/stream_observe.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "operators/v4-transport/src/stream_usage.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "skeleton/v4-runtime/src/access_log_format.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "skeleton/v4-runtime/src/candidate_plan.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "skeleton/v4-runtime/src/cli_args.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "skeleton/v4-runtime/src/console_meta.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "skeleton/v4-runtime/src/driver_pipe.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "skeleton/v4-runtime/src/lib.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "skeleton/v4-runtime/src/provider_toml.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "skeleton/v4-runtime/src/route_expand.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "skeleton/v4-runtime/src/sample_redact.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "skeleton/v4-runtime/src/watch_format.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "skeleton/v4-runtime/src/watch_render.rs": {
+      "circuits": [],
+      "tables": [],
+      "wasm_chips": []
+    },
+    "skeleton/v4-runtime/src/webui_views.rs": {
+      "circuits": [],
+      "tables": [
+        "protocols",
+        "protocols",
+        "protocols",
+        "protocols",
+        "protocols",
+        "protocols"
+      ],
+      "wasm_chips": []
+    }
+  },
+  "generated_by": "appsdk-chip-netlist",
+  "placeholder_errors": [],
+  "registry_errors": [],
+  "repo_root": "/Volumes/extension/playground/routecodex/bug0053-terminal-20270101/v4",
+  "reuse_errors": [],
+  "reuse_metrics": {
+    "empty_cold_circuits": 15,
+    "registered_chips": 17,
+    "reused_step_fns": 0,
+    "single_chip_circuits": [],
+    "tier_counts": {
+      "L0": 2,
+      "L1": 15,
+      "L2": 0
+    }
+  },
+  "schema": "appsdk-chip-netlist/v1",
+  "sealed_ontology_errors": [],
+  "sealed_refs": [],
+  "shell_complexity_errors": [],
+  "spec_warnings": [],
+  "summary": {
+    "banned_reimpl_errors": 0,
+    "chips": 35,
+    "circuit_pure_files": 70,
+    "circuits": 15,
+    "files_scanned": 100,
+    "indexed_files": 70,
+    "objects": 10,
+    "permissions": 0,
+    "placeholder_errors": 0,
+    "registered_chips": 17,
+    "registry_errors": 0,
+    "relations": 13,
+    "reuse_errors": 0,
+    "sealed_ontology_errors": 0,
+    "sealed_refs": 0,
+    "shell_complexity_errors": 0,
+    "spec_warnings": 0,
+    "topology_errors": 0,
+    "transitions": 108,
+    "zero_branch_errors": 0
+  },
+  "tables": {
+    "chips": [
+      {
+        "ChipId": "routecodex.v4.l0.fsm_transition",
+        "ColdPolicy": "V4L0FsmTransitionPolicy",
+        "Effect": "Pure",
+        "InPort": "fsm-state-event-port",
+        "OutPort": "fsm-transition-out-port",
+        "Owner": "v4-ontology",
+        "SealedRef": "",
+        "Source": "operators/v4-ontology/src/registry.rs:77",
+        "Tier": "L0",
+        "_module": "routecodex-v4",
+        "chip_id": "routecodex.v4.l0.fsm_transition",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 77
+      },
+      {
+        "ChipId": "routecodex.v4.l0.decide_flag_pla",
+        "ColdPolicy": "V4L0FlagPlaPolicy",
+        "Effect": "Pure",
+        "InPort": "flag-vector-port",
+        "OutPort": "flag-decision-port",
+        "Owner": "v4-ontology",
+        "SealedRef": "",
+        "Source": "operators/v4-ontology/src/registry.rs:77",
+        "Tier": "L0",
+        "_module": "routecodex-v4",
+        "chip_id": "routecodex.v4.l0.decide_flag_pla",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 77
+      },
+      {
+        "ChipId": "routecodex.v4.ontology.verify",
+        "ColdPolicy": "V4OntologyVerifyColdPolicy",
+        "Effect": "Pure",
+        "InPort": "ontology-verify-input",
+        "OutPort": "ontology-verify-summary",
+        "Owner": "v4-ontology",
+        "SealedRef": "",
+        "Source": "operators/v4-ontology/src/registry.rs:77",
+        "Tier": "L1",
+        "_module": "routecodex-v4",
+        "chip_id": "routecodex.v4.ontology.verify",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 77
+      },
+      {
+        "ChipId": "routecodex.v4.config.publish",
+        "ColdPolicy": "V4ConfigPublishColdPolicy",
+        "Effect": "Pure",
+        "InPort": "config-raw-source",
+        "OutPort": "config-manifest-result",
+        "Owner": "v4-config",
+        "SealedRef": "",
+        "Source": "operators/v4-ontology/src/registry.rs:77",
+        "Tier": "L1",
+        "_module": "routecodex-v4",
+        "chip_id": "routecodex.v4.config.publish",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 77
+      },
+      {
+        "ChipId": "routecodex.v4.config.auth_adjudicate",
+        "ColdPolicy": "V4ConfigAuthColdPolicy",
+        "Effect": "Pure",
+        "InPort": "auth-entry-facts",
+        "OutPort": "auth-admission-verdict",
+        "Owner": "v4-config",
+        "SealedRef": "",
+        "Source": "operators/v4-ontology/src/registry.rs:77",
+        "Tier": "L1",
+        "_module": "routecodex-v4",
+        "chip_id": "routecodex.v4.config.auth_adjudicate",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 77
+      },
+      {
+        "ChipId": "routecodex.v4.router.select_target",
+        "ColdPolicy": "V4RouterSelectColdPolicy",
+        "Effect": "Pure",
+        "InPort": "route-select-input",
+        "OutPort": "route-select-outcome",
+        "Owner": "v4-router",
+        "SealedRef": "",
+        "Source": "operators/v4-ontology/src/registry.rs:77",
+        "Tier": "L1",
+        "_module": "routecodex-v4",
+        "chip_id": "routecodex.v4.router.select_target",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 77
+      },
+      {
+        "ChipId": "routecodex.v4.error.adjudicate",
+        "ColdPolicy": "V4ErrorAdjudicateColdPolicy",
+        "Effect": "Pure",
+        "InPort": "error-source-facts",
+        "OutPort": "error-settlement-outcome",
+        "Owner": "v4-error",
+        "SealedRef": "",
+        "Source": "operators/v4-ontology/src/registry.rs:77",
+        "Tier": "L1",
+        "_module": "routecodex-v4",
+        "chip_id": "routecodex.v4.error.adjudicate",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 77
+      },
+      {
+        "ChipId": "routecodex.v4.protocol.settle_response",
+        "ColdPolicy": "V4ProtocolSettleColdPolicy",
+        "Effect": "Pure",
+        "InPort": "raw-response-input",
+        "OutPort": "delivery-settlement-outcome",
+        "Owner": "v4-protocol",
+        "SealedRef": "",
+        "Source": "operators/v4-ontology/src/registry.rs:77",
+        "Tier": "L1",
+        "_module": "routecodex-v4",
+        "chip_id": "routecodex.v4.protocol.settle_response",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 77
+      },
+      {
+        "ChipId": "routecodex.v4.protocol.project_request",
+        "ColdPolicy": "V4ProtocolProjectColdPolicy",
+        "Effect": "Pure",
+        "InPort": "request-project-input",
+        "OutPort": "request-project-output",
+        "Owner": "v4-protocol",
+        "SealedRef": "",
+        "Source": "operators/v4-ontology/src/registry.rs:77",
+        "Tier": "L1",
+        "_module": "routecodex-v4",
+        "chip_id": "routecodex.v4.protocol.project_request",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 77
+      },
+      {
+        "ChipId": "routecodex.v4.protocol.harvest_tools",
+        "ColdPolicy": "V4ProtocolHarvestColdPolicy",
+        "Effect": "Pure",
+        "InPort": "tool-harvest-input",
+        "OutPort": "tool-harvest-output",
+        "Owner": "v4-protocol",
+        "SealedRef": "",
+        "Source": "operators/v4-ontology/src/registry.rs:77",
+        "Tier": "L1",
+        "_module": "routecodex-v4",
+        "chip_id": "routecodex.v4.protocol.harvest_tools",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 77
+      },
+      {
+        "ChipId": "routecodex.v4.compat.apply",
+        "ColdPolicy": "V4CompatApplyColdPolicy",
+        "Effect": "Pure",
+        "InPort": "compat-apply-input",
+        "OutPort": "compat-apply-output",
+        "Owner": "v4-compat",
+        "SealedRef": "",
+        "Source": "operators/v4-ontology/src/registry.rs:77",
+        "Tier": "L1",
+        "_module": "routecodex-v4",
+        "chip_id": "routecodex.v4.compat.apply",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 77
+      },
+      {
+        "ChipId": "routecodex.v4.lifecycle.step",
+        "ColdPolicy": "V4LifecycleStepColdPolicy",
+        "Effect": "Pure",
+        "InPort": "lifecycle-step-input",
+        "OutPort": "lifecycle-step-output",
+        "Owner": "v4-lifecycle",
+        "SealedRef": "",
+        "Source": "operators/v4-ontology/src/registry.rs:77",
+        "Tier": "L1",
+        "_module": "routecodex-v4",
+        "chip_id": "routecodex.v4.lifecycle.step",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 77
+      },
+      {
+        "ChipId": "routecodex.v4.config.synthesize_default_pool",
+        "ColdPolicy": "V4DefaultPoolSynthColdPolicy",
+        "Effect": "Pure",
+        "InPort": "route-pools-facts",
+        "OutPort": "default-pool-verdict",
+        "Owner": "v4-config",
+        "SealedRef": "",
+        "Source": "operators/v4-ontology/src/registry.rs:77",
+        "Tier": "L1",
+        "_module": "routecodex-v4",
+        "chip_id": "routecodex.v4.config.synthesize_default_pool",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 77
+      },
+      {
+        "ChipId": "routecodex.v4.router.classify_route",
+        "ColdPolicy": "V4RouteClassifyColdPolicy",
+        "Effect": "Pure",
+        "InPort": "route-classify-input",
+        "OutPort": "route-classify-output",
+        "Owner": "v4-router",
+        "SealedRef": "",
+        "Source": "operators/v4-ontology/src/registry.rs:77",
+        "Tier": "L1",
+        "_module": "routecodex-v4",
+        "chip_id": "routecodex.v4.router.classify_route",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 77
+      },
+      {
+        "ChipId": "routecodex.v4.protocol.continuation_bind",
+        "ColdPolicy": "V4ContinuationBindColdPolicy",
+        "Effect": "Pure",
+        "InPort": "continuation-bind-input",
+        "OutPort": "continuation-bind-outcome",
+        "Owner": "v4-protocol",
+        "SealedRef": "",
+        "Source": "operators/v4-ontology/src/registry.rs:77",
+        "Tier": "L1",
+        "_module": "routecodex-v4",
+        "chip_id": "routecodex.v4.protocol.continuation_bind",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 77
+      },
+      {
+        "ChipId": "routecodex.v4.router.concurrency_admit",
+        "ColdPolicy": "V4ConcurrencyAdmitColdPolicy",
+        "Effect": "Pure",
+        "InPort": "concurrency-admit-input",
+        "OutPort": "concurrency-admit-outcome",
+        "Owner": "v4-router",
+        "SealedRef": "",
+        "Source": "operators/v4-ontology/src/registry.rs:77",
+        "Tier": "L1",
+        "_module": "routecodex-v4",
+        "chip_id": "routecodex.v4.router.concurrency_admit",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 77
+      },
+      {
+        "ChipId": "routecodex.v4.router.turn_window_filter",
+        "ColdPolicy": "V4TurnWindowColdPolicy",
+        "Effect": "Pure",
+        "InPort": "turn-window-input",
+        "OutPort": "turn-window-outcome",
+        "Owner": "v4-router",
+        "SealedRef": "",
+        "Source": "operators/v4-ontology/src/registry.rs:77",
+        "Tier": "L1",
+        "_module": "routecodex-v4",
+        "chip_id": "routecodex.v4.router.turn_window_filter",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 77
+      }
+    ],
+    "config": [],
+    "decisions": [
+      {
+        "Object": "ConfigManifest",
+        "Source": "config/v4-config/src/tables.rs:161",
+        "_module": "",
+        "file": "config/v4-config/src/tables.rs",
+        "line": 161,
+        "name": "ConfigManifest"
+      },
+      {
+        "Object": "ConfigManifest",
+        "Source": "config/v4-config/src/tables.rs:161",
+        "_module": "",
+        "file": "config/v4-config/src/tables.rs",
+        "line": 161,
+        "name": "ConfigManifest"
+      },
+      {
+        "Object": "ConfigManifest",
+        "Source": "config/v4-config/src/tables.rs:161",
+        "_module": "",
+        "file": "config/v4-config/src/tables.rs",
+        "line": 161,
+        "name": "ConfigManifest"
+      },
+      {
+        "Object": "ConfigManifest",
+        "Source": "config/v4-config/src/tables.rs:161",
+        "_module": "",
+        "file": "config/v4-config/src/tables.rs",
+        "line": 161,
+        "name": "ConfigManifest"
+      },
+      {
+        "Object": "ConfigManifest",
+        "Source": "config/v4-config/src/tables.rs:161",
+        "_module": "",
+        "file": "config/v4-config/src/tables.rs",
+        "line": 161,
+        "name": "ConfigManifest"
+      },
+      {
+        "Object": "ConfigManifest",
+        "Source": "config/v4-config/src/tables.rs:161",
+        "_module": "",
+        "file": "config/v4-config/src/tables.rs",
+        "line": 161,
+        "name": "ConfigManifest"
+      },
+      {
+        "Object": "ConfigManifest",
+        "Source": "config/v4-config/src/tables.rs:210",
+        "_module": "",
+        "file": "config/v4-config/src/tables.rs",
+        "line": 210,
+        "name": "ConfigManifest"
+      },
+      {
+        "Object": "ConfigManifest",
+        "Source": "config/v4-config/src/tables.rs:210",
+        "_module": "",
+        "file": "config/v4-config/src/tables.rs",
+        "line": 210,
+        "name": "ConfigManifest"
+      },
+      {
+        "Object": "ConfigManifest",
+        "Source": "config/v4-config/src/tables.rs:210",
+        "_module": "",
+        "file": "config/v4-config/src/tables.rs",
+        "line": 210,
+        "name": "ConfigManifest"
+      },
+      {
+        "Object": "ConfigManifest",
+        "Source": "config/v4-config/src/tables.rs:210",
+        "_module": "",
+        "file": "config/v4-config/src/tables.rs",
+        "line": 210,
+        "name": "ConfigManifest"
+      },
+      {
+        "Object": "ProviderHealth",
+        "Source": "operators/v4-compat/src/apply_circuit.rs:28",
+        "_module": "",
+        "file": "operators/v4-compat/src/apply_circuit.rs",
+        "line": 28,
+        "name": "ProviderHealth"
+      },
+      {
+        "Object": "ProviderHealth",
+        "Source": "operators/v4-compat/src/apply_circuit.rs:28",
+        "_module": "",
+        "file": "operators/v4-compat/src/apply_circuit.rs",
+        "line": 28,
+        "name": "ProviderHealth"
+      },
+      {
+        "Object": "ProviderHealth",
+        "Source": "operators/v4-compat/src/apply_circuit.rs:28",
+        "_module": "",
+        "file": "operators/v4-compat/src/apply_circuit.rs",
+        "line": 28,
+        "name": "ProviderHealth"
+      },
+      {
+        "Object": "ErrorSettlement",
+        "Source": "operators/v4-error/src/adjudicate_circuit.rs:92",
+        "_module": "",
+        "file": "operators/v4-error/src/adjudicate_circuit.rs",
+        "line": 92,
+        "name": "ErrorSettlement"
+      },
+      {
+        "Object": "ErrorSettlement",
+        "Source": "operators/v4-error/src/adjudicate_circuit.rs:92",
+        "_module": "",
+        "file": "operators/v4-error/src/adjudicate_circuit.rs",
+        "line": 92,
+        "name": "ErrorSettlement"
+      },
+      {
+        "Object": "ErrorSettlement",
+        "Source": "operators/v4-error/src/adjudicate_circuit.rs:92",
+        "_module": "",
+        "file": "operators/v4-error/src/adjudicate_circuit.rs",
+        "line": 92,
+        "name": "ErrorSettlement"
+      },
+      {
+        "Object": "ErrorSettlement",
+        "Source": "operators/v4-error/src/adjudicate_circuit.rs:92",
+        "_module": "",
+        "file": "operators/v4-error/src/adjudicate_circuit.rs",
+        "line": 92,
+        "name": "ErrorSettlement"
+      },
+      {
+        "Object": "ErrorSettlement",
+        "Source": "operators/v4-error/src/adjudicate_circuit.rs:92",
+        "_module": "",
+        "file": "operators/v4-error/src/adjudicate_circuit.rs",
+        "line": 92,
+        "name": "ErrorSettlement"
+      },
+      {
+        "Object": "ErrorSettlement",
+        "Source": "operators/v4-error/src/backoff_policy.rs:98",
+        "_module": "",
+        "file": "operators/v4-error/src/backoff_policy.rs",
+        "line": 98,
+        "name": "ErrorSettlement"
+      },
+      {
+        "Object": "ErrorSettlement",
+        "Source": "operators/v4-error/src/backoff_policy.rs:98",
+        "_module": "",
+        "file": "operators/v4-error/src/backoff_policy.rs",
+        "line": 98,
+        "name": "ErrorSettlement"
+      },
+      {
+        "Object": "ErrorSettlement",
+        "Source": "operators/v4-error/src/backoff_policy.rs:98",
+        "_module": "",
+        "file": "operators/v4-error/src/backoff_policy.rs",
+        "line": 98,
+        "name": "ErrorSettlement"
+      },
+      {
+        "Object": "ErrorSettlement",
+        "Source": "operators/v4-error/src/backoff_policy.rs:98",
+        "_module": "",
+        "file": "operators/v4-error/src/backoff_policy.rs",
+        "line": 98,
+        "name": "ErrorSettlement"
+      },
+      {
+        "Object": "ErrorSettlement",
+        "Source": "operators/v4-error/src/backoff_policy.rs:98",
+        "_module": "",
+        "file": "operators/v4-error/src/backoff_policy.rs",
+        "line": 98,
+        "name": "ErrorSettlement"
+      },
+      {
+        "Object": "ErrorSettlement",
+        "Source": "operators/v4-error/src/backoff_policy.rs:98",
+        "_module": "",
+        "file": "operators/v4-error/src/backoff_policy.rs",
+        "line": 98,
+        "name": "ErrorSettlement"
+      },
+      {
+        "Object": "ServerSupervisor",
+        "Source": "operators/v4-lifecycle/src/step_circuit.rs:46",
+        "_module": "",
+        "file": "operators/v4-lifecycle/src/step_circuit.rs",
+        "line": 46,
+        "name": "ServerSupervisor"
+      },
+      {
+        "Object": "ServerSupervisor",
+        "Source": "operators/v4-lifecycle/src/step_circuit.rs:46",
+        "_module": "",
+        "file": "operators/v4-lifecycle/src/step_circuit.rs",
+        "line": 46,
+        "name": "ServerSupervisor"
+      },
+      {
+        "Object": "ServerSupervisor",
+        "Source": "operators/v4-lifecycle/src/step_circuit.rs:46",
+        "_module": "",
+        "file": "operators/v4-lifecycle/src/step_circuit.rs",
+        "line": 46,
+        "name": "ServerSupervisor"
+      },
+      {
+        "Object": "ConfigManifest",
+        "Source": "operators/v4-ontology/src/registry.rs:98",
+        "_module": "",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 98,
+        "name": "ConfigManifest"
+      },
+      {
+        "Object": "ResponseDelivery",
+        "Source": "operators/v4-protocol/src/chat_settle.rs:51",
+        "_module": "",
+        "file": "operators/v4-protocol/src/chat_settle.rs",
+        "line": 51,
+        "name": "ResponseDelivery"
+      },
+      {
+        "Object": "ResponseDelivery",
+        "Source": "operators/v4-protocol/src/chat_settle.rs:51",
+        "_module": "",
+        "file": "operators/v4-protocol/src/chat_settle.rs",
+        "line": 51,
+        "name": "ResponseDelivery"
+      },
+      {
+        "Object": "ResponseDelivery",
+        "Source": "operators/v4-protocol/src/chat_settle.rs:51",
+        "_module": "",
+        "file": "operators/v4-protocol/src/chat_settle.rs",
+        "line": 51,
+        "name": "ResponseDelivery"
+      },
+      {
+        "Object": "ResponseDelivery",
+        "Source": "operators/v4-protocol/src/chat_settle.rs:51",
+        "_module": "",
+        "file": "operators/v4-protocol/src/chat_settle.rs",
+        "line": 51,
+        "name": "ResponseDelivery"
+      },
+      {
+        "Object": "ResponseDelivery",
+        "Source": "operators/v4-protocol/src/chat_settle.rs:51",
+        "_module": "",
+        "file": "operators/v4-protocol/src/chat_settle.rs",
+        "line": 51,
+        "name": "ResponseDelivery"
+      },
+      {
+        "Object": "ResponseDelivery",
+        "Source": "operators/v4-protocol/src/continuation_circuit.rs:49",
+        "_module": "",
+        "file": "operators/v4-protocol/src/continuation_circuit.rs",
+        "line": 49,
+        "name": "ResponseDelivery"
+      },
+      {
+        "Object": "ResponseDelivery",
+        "Source": "operators/v4-protocol/src/continuation_circuit.rs:49",
+        "_module": "",
+        "file": "operators/v4-protocol/src/continuation_circuit.rs",
+        "line": 49,
+        "name": "ResponseDelivery"
+      },
+      {
+        "Object": "ResponseDelivery",
+        "Source": "operators/v4-protocol/src/continuation_circuit.rs:49",
+        "_module": "",
+        "file": "operators/v4-protocol/src/continuation_circuit.rs",
+        "line": 49,
+        "name": "ResponseDelivery"
+      },
+      {
+        "Object": "ResponseDelivery",
+        "Source": "operators/v4-protocol/src/continuation_circuit.rs:49",
+        "_module": "",
+        "file": "operators/v4-protocol/src/continuation_circuit.rs",
+        "line": 49,
+        "name": "ResponseDelivery"
+      },
+      {
+        "Object": "ResponseDelivery",
+        "Source": "operators/v4-protocol/src/continuation_circuit.rs:49",
+        "_module": "",
+        "file": "operators/v4-protocol/src/continuation_circuit.rs",
+        "line": 49,
+        "name": "ResponseDelivery"
+      },
+      {
+        "Object": "ResponseDelivery",
+        "Source": "operators/v4-protocol/src/proto_tables.rs:87",
+        "_module": "",
+        "file": "operators/v4-protocol/src/proto_tables.rs",
+        "line": 87,
+        "name": "ResponseDelivery"
+      },
+      {
+        "Object": "ResponseDelivery",
+        "Source": "operators/v4-protocol/src/proto_tables.rs:87",
+        "_module": "",
+        "file": "operators/v4-protocol/src/proto_tables.rs",
+        "line": 87,
+        "name": "ResponseDelivery"
+      },
+      {
+        "Object": "ResponseDelivery",
+        "Source": "operators/v4-protocol/src/tool_harvest.rs:49",
+        "_module": "",
+        "file": "operators/v4-protocol/src/tool_harvest.rs",
+        "line": 49,
+        "name": "ResponseDelivery"
+      },
+      {
+        "Object": "ResponseDelivery",
+        "Source": "operators/v4-protocol/src/tool_harvest.rs:49",
+        "_module": "",
+        "file": "operators/v4-protocol/src/tool_harvest.rs",
+        "line": 49,
+        "name": "ResponseDelivery"
+      },
+      {
+        "Object": "ResponseDelivery",
+        "Source": "operators/v4-protocol/src/tool_harvest.rs:49",
+        "_module": "",
+        "file": "operators/v4-protocol/src/tool_harvest.rs",
+        "line": 49,
+        "name": "ResponseDelivery"
+      },
+      {
+        "Object": "ResponseDelivery",
+        "Source": "operators/v4-protocol/src/tool_harvest.rs:49",
+        "_module": "",
+        "file": "operators/v4-protocol/src/tool_harvest.rs",
+        "line": 49,
+        "name": "ResponseDelivery"
+      },
+      {
+        "Object": "ProviderHealth",
+        "Source": "operators/v4-router/src/classify_circuit.rs:58",
+        "_module": "",
+        "file": "operators/v4-router/src/classify_circuit.rs",
+        "line": 58,
+        "name": "ProviderHealth"
+      },
+      {
+        "Object": "ProviderHealth",
+        "Source": "operators/v4-router/src/classify_circuit.rs:58",
+        "_module": "",
+        "file": "operators/v4-router/src/classify_circuit.rs",
+        "line": 58,
+        "name": "ProviderHealth"
+      },
+      {
+        "Object": "ProviderHealth",
+        "Source": "operators/v4-router/src/classify_circuit.rs:58",
+        "_module": "",
+        "file": "operators/v4-router/src/classify_circuit.rs",
+        "line": 58,
+        "name": "ProviderHealth"
+      },
+      {
+        "Object": "ProviderHealth",
+        "Source": "operators/v4-router/src/classify_circuit.rs:58",
+        "_module": "",
+        "file": "operators/v4-router/src/classify_circuit.rs",
+        "line": 58,
+        "name": "ProviderHealth"
+      },
+      {
+        "Object": "ProviderHealth",
+        "Source": "operators/v4-router/src/classify_circuit.rs:58",
+        "_module": "",
+        "file": "operators/v4-router/src/classify_circuit.rs",
+        "line": 58,
+        "name": "ProviderHealth"
+      },
+      {
+        "Object": "ProviderHealth",
+        "Source": "operators/v4-router/src/classify_circuit.rs:58",
+        "_module": "",
+        "file": "operators/v4-router/src/classify_circuit.rs",
+        "line": 58,
+        "name": "ProviderHealth"
+      },
+      {
+        "Object": "ActiveKeySlot",
+        "Source": "operators/v4-router/src/concurrency_circuit.rs:49",
+        "_module": "",
+        "file": "operators/v4-router/src/concurrency_circuit.rs",
+        "line": 49,
+        "name": "ActiveKeySlot"
+      },
+      {
+        "Object": "ActiveKeySlot",
+        "Source": "operators/v4-router/src/concurrency_circuit.rs:49",
+        "_module": "",
+        "file": "operators/v4-router/src/concurrency_circuit.rs",
+        "line": 49,
+        "name": "ActiveKeySlot"
+      },
+      {
+        "Object": "ActiveKeySlot",
+        "Source": "operators/v4-router/src/concurrency_circuit.rs:49",
+        "_module": "",
+        "file": "operators/v4-router/src/concurrency_circuit.rs",
+        "line": 49,
+        "name": "ActiveKeySlot"
+      },
+      {
+        "Object": "ActiveKeySlot",
+        "Source": "operators/v4-router/src/concurrency_circuit.rs:49",
+        "_module": "",
+        "file": "operators/v4-router/src/concurrency_circuit.rs",
+        "line": 49,
+        "name": "ActiveKeySlot"
+      },
+      {
+        "Object": "ActiveKeySlot",
+        "Source": "operators/v4-router/src/concurrency_circuit.rs:49",
+        "_module": "",
+        "file": "operators/v4-router/src/concurrency_circuit.rs",
+        "line": 49,
+        "name": "ActiveKeySlot"
+      },
+      {
+        "Object": "ProviderHealth",
+        "Source": "operators/v4-router/src/rotation_circuit.rs:45",
+        "_module": "",
+        "file": "operators/v4-router/src/rotation_circuit.rs",
+        "line": 45,
+        "name": "ProviderHealth"
+      },
+      {
+        "Object": "ProviderHealth",
+        "Source": "operators/v4-router/src/rotation_circuit.rs:45",
+        "_module": "",
+        "file": "operators/v4-router/src/rotation_circuit.rs",
+        "line": 45,
+        "name": "ProviderHealth"
+      },
+      {
+        "Object": "ProviderHealth",
+        "Source": "operators/v4-router/src/rotation_circuit.rs:45",
+        "_module": "",
+        "file": "operators/v4-router/src/rotation_circuit.rs",
+        "line": 45,
+        "name": "ProviderHealth"
+      },
+      {
+        "Object": "ProviderHealth",
+        "Source": "operators/v4-router/src/rotation_circuit.rs:45",
+        "_module": "",
+        "file": "operators/v4-router/src/rotation_circuit.rs",
+        "line": 45,
+        "name": "ProviderHealth"
+      },
+      {
+        "Object": "ProviderHealth",
+        "Source": "operators/v4-router/src/rotation_circuit.rs:45",
+        "_module": "",
+        "file": "operators/v4-router/src/rotation_circuit.rs",
+        "line": 45,
+        "name": "ProviderHealth"
+      },
+      {
+        "Object": "ProviderHealth",
+        "Source": "operators/v4-router/src/select_circuit.rs:115",
+        "_module": "",
+        "file": "operators/v4-router/src/select_circuit.rs",
+        "line": 115,
+        "name": "ProviderHealth"
+      },
+      {
+        "Object": "ProviderHealth",
+        "Source": "operators/v4-router/src/select_circuit.rs:115",
+        "_module": "",
+        "file": "operators/v4-router/src/select_circuit.rs",
+        "line": 115,
+        "name": "ProviderHealth"
+      },
+      {
+        "Object": "ProviderHealth",
+        "Source": "operators/v4-router/src/select_circuit.rs:115",
+        "_module": "",
+        "file": "operators/v4-router/src/select_circuit.rs",
+        "line": 115,
+        "name": "ProviderHealth"
+      },
+      {
+        "Object": "ProviderHealth",
+        "Source": "operators/v4-router/src/select_circuit.rs:115",
+        "_module": "",
+        "file": "operators/v4-router/src/select_circuit.rs",
+        "line": 115,
+        "name": "ProviderHealth"
+      }
+    ],
+    "events": [],
+    "objects": [
+      {
+        "AuthorityStore": "config-store",
+        "IdField": "manifest_id",
+        "Object": "ConfigManifest",
+        "Owner": "v4-config",
+        "Source": "operators/v4-ontology/src/registry.rs:23",
+        "Stateful": "true",
+        "_module": "routecodex-v4",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 23
+      },
+      {
+        "AuthorityStore": "supervisor-store",
+        "IdField": "server_id",
+        "Object": "ServerSupervisor",
+        "Owner": "v4-lifecycle",
+        "Source": "operators/v4-ontology/src/registry.rs:23",
+        "Stateful": "true",
+        "_module": "routecodex-v4",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 23
+      },
+      {
+        "AuthorityStore": "lease-store",
+        "IdField": "lease_id",
+        "Object": "HandoffLease",
+        "Owner": "v4-lifecycle",
+        "Source": "operators/v4-ontology/src/registry.rs:23",
+        "Stateful": "true",
+        "_module": "routecodex-v4",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 23
+      },
+      {
+        "AuthorityStore": "ws-session-store",
+        "IdField": "session_id",
+        "Object": "WsSession",
+        "Owner": "v4-transport",
+        "Source": "operators/v4-ontology/src/registry.rs:23",
+        "Stateful": "true",
+        "_module": "routecodex-v4",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 23
+      },
+      {
+        "AuthorityStore": "health-store",
+        "IdField": "provider_id",
+        "Object": "ProviderHealth",
+        "Owner": "v4-router",
+        "Source": "operators/v4-ontology/src/registry.rs:23",
+        "Stateful": "true",
+        "_module": "routecodex-v4",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 23
+      },
+      {
+        "AuthorityStore": "key-slot-store",
+        "IdField": "slot_id",
+        "Object": "ActiveKeySlot",
+        "Owner": "v4-router",
+        "Source": "operators/v4-ontology/src/registry.rs:23",
+        "Stateful": "true",
+        "_module": "routecodex-v4",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 23
+      },
+      {
+        "AuthorityStore": "execution-store",
+        "IdField": "request_id",
+        "Object": "RequestExecution",
+        "Owner": "v4-runtime",
+        "Source": "operators/v4-ontology/src/registry.rs:23",
+        "Stateful": "true",
+        "_module": "routecodex-v4",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 23
+      },
+      {
+        "AuthorityStore": "attempt-store",
+        "IdField": "attempt_id",
+        "Object": "ProviderAttempt",
+        "Owner": "v4-transport",
+        "Source": "operators/v4-ontology/src/registry.rs:23",
+        "Stateful": "true",
+        "_module": "routecodex-v4",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 23
+      },
+      {
+        "AuthorityStore": "delivery-store",
+        "IdField": "delivery_id",
+        "Object": "ResponseDelivery",
+        "Owner": "v4-protocol",
+        "Source": "operators/v4-ontology/src/registry.rs:23",
+        "Stateful": "true",
+        "_module": "routecodex-v4",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 23
+      },
+      {
+        "AuthorityStore": "error-store",
+        "IdField": "error_id",
+        "Object": "ErrorSettlement",
+        "Owner": "v4-error",
+        "Source": "operators/v4-ontology/src/registry.rs:23",
+        "Stateful": "true",
+        "_module": "routecodex-v4",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 23
+      }
+    ],
+    "permissions": [],
+    "protocols": [
+      {
+        "Object": "ConfigManifest",
+        "Source": "config/v4-config/src/tables.rs:26",
+        "_module": "",
+        "file": "config/v4-config/src/tables.rs",
+        "line": 26,
+        "name": "ConfigManifest"
+      },
+      {
+        "Object": "ConfigManifest",
+        "Source": "config/v4-config/src/tables.rs:26",
+        "_module": "",
+        "file": "config/v4-config/src/tables.rs",
+        "line": 26,
+        "name": "ConfigManifest"
+      },
+      {
+        "Object": "ConfigManifest",
+        "Source": "config/v4-config/src/tables.rs:26",
+        "_module": "",
+        "file": "config/v4-config/src/tables.rs",
+        "line": 26,
+        "name": "ConfigManifest"
+      },
+      {
+        "Object": "ConfigManifest",
+        "Source": "config/v4-config/src/tables.rs:26",
+        "_module": "",
+        "file": "config/v4-config/src/tables.rs",
+        "line": 26,
+        "name": "ConfigManifest"
+      },
+      {
+        "Object": "ConfigManifest",
+        "Source": "config/v4-config/src/tables.rs:26",
+        "_module": "",
+        "file": "config/v4-config/src/tables.rs",
+        "line": 26,
+        "name": "ConfigManifest"
+      },
+      {
+        "Object": "ProviderHealth",
+        "Source": "operators/v4-compat/src/profiles.rs:135",
+        "_module": "",
+        "file": "operators/v4-compat/src/profiles.rs",
+        "line": 135,
+        "name": "ProviderHealth"
+      },
+      {
+        "Object": "ProviderHealth",
+        "Source": "operators/v4-compat/src/profiles.rs:135",
+        "_module": "",
+        "file": "operators/v4-compat/src/profiles.rs",
+        "line": 135,
+        "name": "ProviderHealth"
+      },
+      {
+        "Object": "ProviderHealth",
+        "Source": "operators/v4-compat/src/profiles.rs:135",
+        "_module": "",
+        "file": "operators/v4-compat/src/profiles.rs",
+        "line": 135,
+        "name": "ProviderHealth"
+      },
+      {
+        "Object": "ProviderHealth",
+        "Source": "operators/v4-compat/src/profiles.rs:135",
+        "_module": "",
+        "file": "operators/v4-compat/src/profiles.rs",
+        "line": 135,
+        "name": "ProviderHealth"
+      },
+      {
+        "Object": "ProviderHealth",
+        "Source": "operators/v4-compat/src/profiles.rs:135",
+        "_module": "",
+        "file": "operators/v4-compat/src/profiles.rs",
+        "line": 135,
+        "name": "ProviderHealth"
+      },
+      {
+        "Object": "ProviderHealth",
+        "Source": "operators/v4-compat/src/profiles.rs:135",
+        "_module": "",
+        "file": "operators/v4-compat/src/profiles.rs",
+        "line": 135,
+        "name": "ProviderHealth"
+      },
+      {
+        "Object": "ProviderHealth",
+        "Source": "operators/v4-compat/src/profiles.rs:135",
+        "_module": "",
+        "file": "operators/v4-compat/src/profiles.rs",
+        "line": 135,
+        "name": "ProviderHealth"
+      },
+      {
+        "Object": "ProviderHealth",
+        "Source": "operators/v4-compat/src/profiles.rs:135",
+        "_module": "",
+        "file": "operators/v4-compat/src/profiles.rs",
+        "line": 135,
+        "name": "ProviderHealth"
+      },
+      {
+        "Object": "ResponseDelivery",
+        "Source": "operators/v4-protocol/src/proto_tables.rs:25",
+        "_module": "",
+        "file": "operators/v4-protocol/src/proto_tables.rs",
+        "line": 25,
+        "name": "ResponseDelivery"
+      },
+      {
+        "Object": "ResponseDelivery",
+        "Source": "operators/v4-protocol/src/proto_tables.rs:25",
+        "_module": "",
+        "file": "operators/v4-protocol/src/proto_tables.rs",
+        "line": 25,
+        "name": "ResponseDelivery"
+      },
+      {
+        "Object": "ResponseDelivery",
+        "Source": "operators/v4-protocol/src/proto_tables.rs:25",
+        "_module": "",
+        "file": "operators/v4-protocol/src/proto_tables.rs",
+        "line": 25,
+        "name": "ResponseDelivery"
+      },
+      {
+        "Object": "ResponseDelivery",
+        "Source": "operators/v4-protocol/src/proto_tables.rs:25",
+        "_module": "",
+        "file": "operators/v4-protocol/src/proto_tables.rs",
+        "line": 25,
+        "name": "ResponseDelivery"
+      },
+      {
+        "Object": "ServerSupervisor",
+        "Source": "skeleton/v4-runtime/src/webui_views.rs:24",
+        "_module": "",
+        "file": "skeleton/v4-runtime/src/webui_views.rs",
+        "line": 24,
+        "name": "ServerSupervisor"
+      },
+      {
+        "Object": "ServerSupervisor",
+        "Source": "skeleton/v4-runtime/src/webui_views.rs:24",
+        "_module": "",
+        "file": "skeleton/v4-runtime/src/webui_views.rs",
+        "line": 24,
+        "name": "ServerSupervisor"
+      },
+      {
+        "Object": "ServerSupervisor",
+        "Source": "skeleton/v4-runtime/src/webui_views.rs:24",
+        "_module": "",
+        "file": "skeleton/v4-runtime/src/webui_views.rs",
+        "line": 24,
+        "name": "ServerSupervisor"
+      },
+      {
+        "Object": "ServerSupervisor",
+        "Source": "skeleton/v4-runtime/src/webui_views.rs:24",
+        "_module": "",
+        "file": "skeleton/v4-runtime/src/webui_views.rs",
+        "line": 24,
+        "name": "ServerSupervisor"
+      },
+      {
+        "Object": "ServerSupervisor",
+        "Source": "skeleton/v4-runtime/src/webui_views.rs:24",
+        "_module": "",
+        "file": "skeleton/v4-runtime/src/webui_views.rs",
+        "line": 24,
+        "name": "ServerSupervisor"
+      },
+      {
+        "Object": "ServerSupervisor",
+        "Source": "skeleton/v4-runtime/src/webui_views.rs:24",
+        "_module": "",
+        "file": "skeleton/v4-runtime/src/webui_views.rs",
+        "line": 24,
+        "name": "ServerSupervisor"
+      }
+    ],
+    "relations": [
+      {
+        "Object": "v4.relations",
+        "Source": "operators/v4-ontology/src/registry.rs:37",
+        "_module": "routecodex-v4",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 37,
+        "name": "v4.relations"
+      },
+      {
+        "Object": "v4.relations",
+        "Source": "operators/v4-ontology/src/registry.rs:37",
+        "_module": "routecodex-v4",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 37,
+        "name": "v4.relations"
+      },
+      {
+        "Object": "v4.relations",
+        "Source": "operators/v4-ontology/src/registry.rs:37",
+        "_module": "routecodex-v4",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 37,
+        "name": "v4.relations"
+      },
+      {
+        "Object": "v4.relations",
+        "Source": "operators/v4-ontology/src/registry.rs:37",
+        "_module": "routecodex-v4",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 37,
+        "name": "v4.relations"
+      },
+      {
+        "Object": "v4.relations",
+        "Source": "operators/v4-ontology/src/registry.rs:37",
+        "_module": "routecodex-v4",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 37,
+        "name": "v4.relations"
+      },
+      {
+        "Object": "v4.relations",
+        "Source": "operators/v4-ontology/src/registry.rs:37",
+        "_module": "routecodex-v4",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 37,
+        "name": "v4.relations"
+      },
+      {
+        "Object": "v4.relations",
+        "Source": "operators/v4-ontology/src/registry.rs:37",
+        "_module": "routecodex-v4",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 37,
+        "name": "v4.relations"
+      },
+      {
+        "Object": "v4.relations",
+        "Source": "operators/v4-ontology/src/registry.rs:37",
+        "_module": "routecodex-v4",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 37,
+        "name": "v4.relations"
+      },
+      {
+        "Object": "v4.relations",
+        "Source": "operators/v4-ontology/src/registry.rs:37",
+        "_module": "routecodex-v4",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 37,
+        "name": "v4.relations"
+      },
+      {
+        "Object": "v4.relations",
+        "Source": "operators/v4-ontology/src/registry.rs:37",
+        "_module": "routecodex-v4",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 37,
+        "name": "v4.relations"
+      },
+      {
+        "Object": "v4.relations",
+        "Source": "operators/v4-ontology/src/registry.rs:37",
+        "_module": "routecodex-v4",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 37,
+        "name": "v4.relations"
+      },
+      {
+        "Object": "v4.relations",
+        "Source": "operators/v4-ontology/src/registry.rs:37",
+        "_module": "routecodex-v4",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 37,
+        "name": "v4.relations"
+      },
+      {
+        "Object": "v4.relations",
+        "Source": "operators/v4-ontology/src/registry.rs:37",
+        "_module": "routecodex-v4",
+        "file": "operators/v4-ontology/src/registry.rs",
+        "line": 37,
+        "name": "v4.relations"
+      }
+    ],
+    "resources": [],
+    "routes": [],
+    "transitions": [
+      {
+        "Emit": "",
+        "From": "ConfigManifestState::RawSource",
+        "Guard": "",
+        "Object": "ConfigManifest",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/config_manifest.rs:42",
+        "To": "ConfigManifestState::Parsed",
+        "_initial": "RawSource",
+        "_module": "",
+        "_terminal": "Published,Rejected",
+        "file": "operators/v4-ontology/src/states/config_manifest.rs",
+        "line": 42
+      },
+      {
+        "Emit": "",
+        "From": "ConfigManifestState::RawSource",
+        "Guard": "",
+        "Object": "ConfigManifest",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/config_manifest.rs:42",
+        "To": "ConfigManifestState::Rejected",
+        "_initial": "RawSource",
+        "_module": "",
+        "_terminal": "Published,Rejected",
+        "file": "operators/v4-ontology/src/states/config_manifest.rs",
+        "line": 42
+      },
+      {
+        "Emit": "",
+        "From": "ConfigManifestState::Parsed",
+        "Guard": "",
+        "Object": "ConfigManifest",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/config_manifest.rs:42",
+        "To": "ConfigManifestState::SchemaValidated",
+        "_initial": "RawSource",
+        "_module": "",
+        "_terminal": "Published,Rejected",
+        "file": "operators/v4-ontology/src/states/config_manifest.rs",
+        "line": 42
+      },
+      {
+        "Emit": "",
+        "From": "ConfigManifestState::Parsed",
+        "Guard": "",
+        "Object": "ConfigManifest",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/config_manifest.rs:42",
+        "To": "ConfigManifestState::Rejected",
+        "_initial": "RawSource",
+        "_module": "",
+        "_terminal": "Published,Rejected",
+        "file": "operators/v4-ontology/src/states/config_manifest.rs",
+        "line": 42
+      },
+      {
+        "Emit": "",
+        "From": "ConfigManifestState::SchemaValidated",
+        "Guard": "",
+        "Object": "ConfigManifest",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/config_manifest.rs:42",
+        "To": "ConfigManifestState::ResourceRegistryBuilt",
+        "_initial": "RawSource",
+        "_module": "",
+        "_terminal": "Published,Rejected",
+        "file": "operators/v4-ontology/src/states/config_manifest.rs",
+        "line": 42
+      },
+      {
+        "Emit": "",
+        "From": "ConfigManifestState::SchemaValidated",
+        "Guard": "",
+        "Object": "ConfigManifest",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/config_manifest.rs:42",
+        "To": "ConfigManifestState::Rejected",
+        "_initial": "RawSource",
+        "_module": "",
+        "_terminal": "Published,Rejected",
+        "file": "operators/v4-ontology/src/states/config_manifest.rs",
+        "line": 42
+      },
+      {
+        "Emit": "",
+        "From": "ConfigManifestState::ResourceRegistryBuilt",
+        "Guard": "",
+        "Object": "ConfigManifest",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/config_manifest.rs:42",
+        "To": "ConfigManifestState::Published",
+        "_initial": "RawSource",
+        "_module": "",
+        "_terminal": "Published,Rejected",
+        "file": "operators/v4-ontology/src/states/config_manifest.rs",
+        "line": 42
+      },
+      {
+        "Emit": "",
+        "From": "ConfigManifestState::ResourceRegistryBuilt",
+        "Guard": "",
+        "Object": "ConfigManifest",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/config_manifest.rs:42",
+        "To": "ConfigManifestState::Rejected",
+        "_initial": "RawSource",
+        "_module": "",
+        "_terminal": "Published,Rejected",
+        "file": "operators/v4-ontology/src/states/config_manifest.rs",
+        "line": 42
+      },
+      {
+        "Emit": "",
+        "From": "WsSessionState::Connecting",
+        "Guard": "",
+        "Object": "WsSession",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:38",
+        "To": "WsSessionState::Open",
+        "_initial": "Connecting",
+        "_module": "",
+        "_terminal": "Closed",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 38
+      },
+      {
+        "Emit": "",
+        "From": "WsSessionState::Connecting",
+        "Guard": "",
+        "Object": "WsSession",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:38",
+        "To": "WsSessionState::Closed",
+        "_initial": "Connecting",
+        "_module": "",
+        "_terminal": "Closed",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 38
+      },
+      {
+        "Emit": "",
+        "From": "WsSessionState::Open",
+        "Guard": "",
+        "Object": "WsSession",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:38",
+        "To": "WsSessionState::TurnInFlight",
+        "_initial": "Connecting",
+        "_module": "",
+        "_terminal": "Closed",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 38
+      },
+      {
+        "Emit": "",
+        "From": "WsSessionState::Open",
+        "Guard": "",
+        "Object": "WsSession",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:38",
+        "To": "WsSessionState::Closing",
+        "_initial": "Connecting",
+        "_module": "",
+        "_terminal": "Closed",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 38
+      },
+      {
+        "Emit": "",
+        "From": "WsSessionState::TurnInFlight",
+        "Guard": "",
+        "Object": "WsSession",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:38",
+        "To": "WsSessionState::Open",
+        "_initial": "Connecting",
+        "_module": "",
+        "_terminal": "Closed",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 38
+      },
+      {
+        "Emit": "",
+        "From": "WsSessionState::TurnInFlight",
+        "Guard": "",
+        "Object": "WsSession",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:38",
+        "To": "WsSessionState::Closing",
+        "_initial": "Connecting",
+        "_module": "",
+        "_terminal": "Closed",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 38
+      },
+      {
+        "Emit": "",
+        "From": "WsSessionState::Closing",
+        "Guard": "",
+        "Object": "WsSession",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:38",
+        "To": "WsSessionState::Closed",
+        "_initial": "Connecting",
+        "_module": "",
+        "_terminal": "Closed",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 38
+      },
+      {
+        "Emit": "",
+        "From": "RequestExecutionState::Received",
+        "Guard": "",
+        "Object": "RequestExecution",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:92",
+        "To": "RequestExecutionState::Normalized",
+        "_initial": "Received",
+        "_module": "",
+        "_terminal": "Completed,TerminalFailed,Cancelled",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 92
+      },
+      {
+        "Emit": "",
+        "From": "RequestExecutionState::Received",
+        "Guard": "",
+        "Object": "RequestExecution",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:92",
+        "To": "RequestExecutionState::Cancelled",
+        "_initial": "Received",
+        "_module": "",
+        "_terminal": "Completed,TerminalFailed,Cancelled",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 92
+      },
+      {
+        "Emit": "",
+        "From": "RequestExecutionState::Normalized",
+        "Guard": "",
+        "Object": "RequestExecution",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:92",
+        "To": "RequestExecutionState::Routed",
+        "_initial": "Received",
+        "_module": "",
+        "_terminal": "Completed,TerminalFailed,Cancelled",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 92
+      },
+      {
+        "Emit": "",
+        "From": "RequestExecutionState::Normalized",
+        "Guard": "",
+        "Object": "RequestExecution",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:92",
+        "To": "RequestExecutionState::TerminalFailed",
+        "_initial": "Received",
+        "_module": "",
+        "_terminal": "Completed,TerminalFailed,Cancelled",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 92
+      },
+      {
+        "Emit": "",
+        "From": "RequestExecutionState::Normalized",
+        "Guard": "",
+        "Object": "RequestExecution",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:92",
+        "To": "RequestExecutionState::Cancelled",
+        "_initial": "Received",
+        "_module": "",
+        "_terminal": "Completed,TerminalFailed,Cancelled",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 92
+      },
+      {
+        "Emit": "",
+        "From": "RequestExecutionState::Routed",
+        "Guard": "",
+        "Object": "RequestExecution",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:92",
+        "To": "RequestExecutionState::Attempting",
+        "_initial": "Received",
+        "_module": "",
+        "_terminal": "Completed,TerminalFailed,Cancelled",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 92
+      },
+      {
+        "Emit": "",
+        "From": "RequestExecutionState::Routed",
+        "Guard": "",
+        "Object": "RequestExecution",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:92",
+        "To": "RequestExecutionState::TerminalFailed",
+        "_initial": "Received",
+        "_module": "",
+        "_terminal": "Completed,TerminalFailed,Cancelled",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 92
+      },
+      {
+        "Emit": "",
+        "From": "RequestExecutionState::Routed",
+        "Guard": "",
+        "Object": "RequestExecution",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:92",
+        "To": "RequestExecutionState::Cancelled",
+        "_initial": "Received",
+        "_module": "",
+        "_terminal": "Completed,TerminalFailed,Cancelled",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 92
+      },
+      {
+        "Emit": "",
+        "From": "RequestExecutionState::Attempting",
+        "Guard": "",
+        "Object": "RequestExecution",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:92",
+        "To": "RequestExecutionState::Recovering",
+        "_initial": "Received",
+        "_module": "",
+        "_terminal": "Completed,TerminalFailed,Cancelled",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 92
+      },
+      {
+        "Emit": "",
+        "From": "RequestExecutionState::Attempting",
+        "Guard": "",
+        "Object": "RequestExecution",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:92",
+        "To": "RequestExecutionState::Committed",
+        "_initial": "Received",
+        "_module": "",
+        "_terminal": "Completed,TerminalFailed,Cancelled",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 92
+      },
+      {
+        "Emit": "",
+        "From": "RequestExecutionState::Attempting",
+        "Guard": "",
+        "Object": "RequestExecution",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:92",
+        "To": "RequestExecutionState::TerminalFailed",
+        "_initial": "Received",
+        "_module": "",
+        "_terminal": "Completed,TerminalFailed,Cancelled",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 92
+      },
+      {
+        "Emit": "",
+        "From": "RequestExecutionState::Attempting",
+        "Guard": "",
+        "Object": "RequestExecution",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:92",
+        "To": "RequestExecutionState::Cancelled",
+        "_initial": "Received",
+        "_module": "",
+        "_terminal": "Completed,TerminalFailed,Cancelled",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 92
+      },
+      {
+        "Emit": "",
+        "From": "RequestExecutionState::Recovering",
+        "Guard": "",
+        "Object": "RequestExecution",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:92",
+        "To": "RequestExecutionState::Routed",
+        "_initial": "Received",
+        "_module": "",
+        "_terminal": "Completed,TerminalFailed,Cancelled",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 92
+      },
+      {
+        "Emit": "",
+        "From": "RequestExecutionState::Recovering",
+        "Guard": "",
+        "Object": "RequestExecution",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:92",
+        "To": "RequestExecutionState::TerminalFailed",
+        "_initial": "Received",
+        "_module": "",
+        "_terminal": "Completed,TerminalFailed,Cancelled",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 92
+      },
+      {
+        "Emit": "",
+        "From": "RequestExecutionState::Recovering",
+        "Guard": "",
+        "Object": "RequestExecution",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:92",
+        "To": "RequestExecutionState::Cancelled",
+        "_initial": "Received",
+        "_module": "",
+        "_terminal": "Completed,TerminalFailed,Cancelled",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 92
+      },
+      {
+        "Emit": "",
+        "From": "RequestExecutionState::Committed",
+        "Guard": "",
+        "Object": "RequestExecution",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:92",
+        "To": "RequestExecutionState::Completed",
+        "_initial": "Received",
+        "_module": "",
+        "_terminal": "Completed,TerminalFailed,Cancelled",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 92
+      },
+      {
+        "Emit": "",
+        "From": "RequestExecutionState::Committed",
+        "Guard": "",
+        "Object": "RequestExecution",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:92",
+        "To": "RequestExecutionState::TerminalFailed",
+        "_initial": "Received",
+        "_module": "",
+        "_terminal": "Completed,TerminalFailed,Cancelled",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 92
+      },
+      {
+        "Emit": "",
+        "From": "RequestExecutionState::Committed",
+        "Guard": "",
+        "Object": "RequestExecution",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:92",
+        "To": "RequestExecutionState::Cancelled",
+        "_initial": "Received",
+        "_module": "",
+        "_terminal": "Completed,TerminalFailed,Cancelled",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 92
+      },
+      {
+        "Emit": "",
+        "From": "ProviderAttemptState::Authorized",
+        "Guard": "",
+        "Object": "ProviderAttempt",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:152",
+        "To": "ProviderAttemptState::WireBuilt",
+        "_initial": "Authorized",
+        "_module": "",
+        "_terminal": "Released",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 152
+      },
+      {
+        "Emit": "",
+        "From": "ProviderAttemptState::Authorized",
+        "Guard": "",
+        "Object": "ProviderAttempt",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:152",
+        "To": "ProviderAttemptState::Cancelled",
+        "_initial": "Authorized",
+        "_module": "",
+        "_terminal": "Released",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 152
+      },
+      {
+        "Emit": "",
+        "From": "ProviderAttemptState::WireBuilt",
+        "Guard": "",
+        "Object": "ProviderAttempt",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:152",
+        "To": "ProviderAttemptState::InFlight",
+        "_initial": "Authorized",
+        "_module": "",
+        "_terminal": "Released",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 152
+      },
+      {
+        "Emit": "",
+        "From": "ProviderAttemptState::WireBuilt",
+        "Guard": "",
+        "Object": "ProviderAttempt",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:152",
+        "To": "ProviderAttemptState::Cancelled",
+        "_initial": "Authorized",
+        "_module": "",
+        "_terminal": "Released",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 152
+      },
+      {
+        "Emit": "",
+        "From": "ProviderAttemptState::InFlight",
+        "Guard": "",
+        "Object": "ProviderAttempt",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:152",
+        "To": "ProviderAttemptState::BufferedSuccess",
+        "_initial": "Authorized",
+        "_module": "",
+        "_terminal": "Released",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 152
+      },
+      {
+        "Emit": "",
+        "From": "ProviderAttemptState::InFlight",
+        "Guard": "",
+        "Object": "ProviderAttempt",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:152",
+        "To": "ProviderAttemptState::UpstreamHttpError",
+        "_initial": "Authorized",
+        "_module": "",
+        "_terminal": "Released",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 152
+      },
+      {
+        "Emit": "",
+        "From": "ProviderAttemptState::InFlight",
+        "Guard": "",
+        "Object": "ProviderAttempt",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:152",
+        "To": "ProviderAttemptState::TransportError",
+        "_initial": "Authorized",
+        "_module": "",
+        "_terminal": "Released",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 152
+      },
+      {
+        "Emit": "",
+        "From": "ProviderAttemptState::InFlight",
+        "Guard": "",
+        "Object": "ProviderAttempt",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:152",
+        "To": "ProviderAttemptState::Cancelled",
+        "_initial": "Authorized",
+        "_module": "",
+        "_terminal": "Released",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 152
+      },
+      {
+        "Emit": "",
+        "From": "ProviderAttemptState::BufferedSuccess",
+        "Guard": "",
+        "Object": "ProviderAttempt",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:152",
+        "To": "ProviderAttemptState::Released",
+        "_initial": "Authorized",
+        "_module": "",
+        "_terminal": "Released",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 152
+      },
+      {
+        "Emit": "",
+        "From": "ProviderAttemptState::UpstreamHttpError",
+        "Guard": "",
+        "Object": "ProviderAttempt",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:152",
+        "To": "ProviderAttemptState::Released",
+        "_initial": "Authorized",
+        "_module": "",
+        "_terminal": "Released",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 152
+      },
+      {
+        "Emit": "",
+        "From": "ProviderAttemptState::TransportError",
+        "Guard": "",
+        "Object": "ProviderAttempt",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:152",
+        "To": "ProviderAttemptState::Released",
+        "_initial": "Authorized",
+        "_module": "",
+        "_terminal": "Released",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 152
+      },
+      {
+        "Emit": "",
+        "From": "ProviderAttemptState::Cancelled",
+        "Guard": "",
+        "Object": "ProviderAttempt",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/execution.rs:152",
+        "To": "ProviderAttemptState::Released",
+        "_initial": "Authorized",
+        "_module": "",
+        "_terminal": "Released",
+        "file": "operators/v4-ontology/src/states/execution.rs",
+        "line": 152
+      },
+      {
+        "Emit": "",
+        "From": "ServerSupervisorState::Stopped",
+        "Guard": "",
+        "Object": "ServerSupervisor",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/lifecycle.rs:53",
+        "To": "ServerSupervisorState::Starting",
+        "_initial": "Stopped",
+        "_module": "",
+        "_terminal": "Stopped,Failed",
+        "file": "operators/v4-ontology/src/states/lifecycle.rs",
+        "line": 53
+      },
+      {
+        "Emit": "",
+        "From": "ServerSupervisorState::Starting",
+        "Guard": "",
+        "Object": "ServerSupervisor",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/lifecycle.rs:53",
+        "To": "ServerSupervisorState::Serving",
+        "_initial": "Stopped",
+        "_module": "",
+        "_terminal": "Stopped,Failed",
+        "file": "operators/v4-ontology/src/states/lifecycle.rs",
+        "line": 53
+      },
+      {
+        "Emit": "",
+        "From": "ServerSupervisorState::Starting",
+        "Guard": "",
+        "Object": "ServerSupervisor",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/lifecycle.rs:53",
+        "To": "ServerSupervisorState::Failed",
+        "_initial": "Stopped",
+        "_module": "",
+        "_terminal": "Stopped,Failed",
+        "file": "operators/v4-ontology/src/states/lifecycle.rs",
+        "line": 53
+      },
+      {
+        "Emit": "",
+        "From": "ServerSupervisorState::Serving",
+        "Guard": "",
+        "Object": "ServerSupervisor",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/lifecycle.rs:53",
+        "To": "ServerSupervisorState::Restarting",
+        "_initial": "Stopped",
+        "_module": "",
+        "_terminal": "Stopped,Failed",
+        "file": "operators/v4-ontology/src/states/lifecycle.rs",
+        "line": 53
+      },
+      {
+        "Emit": "",
+        "From": "ServerSupervisorState::Serving",
+        "Guard": "",
+        "Object": "ServerSupervisor",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/lifecycle.rs:53",
+        "To": "ServerSupervisorState::Draining",
+        "_initial": "Stopped",
+        "_module": "",
+        "_terminal": "Stopped,Failed",
+        "file": "operators/v4-ontology/src/states/lifecycle.rs",
+        "line": 53
+      },
+      {
+        "Emit": "",
+        "From": "ServerSupervisorState::Serving",
+        "Guard": "",
+        "Object": "ServerSupervisor",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/lifecycle.rs:53",
+        "To": "ServerSupervisorState::Stopped",
+        "_initial": "Stopped",
+        "_module": "",
+        "_terminal": "Stopped,Failed",
+        "file": "operators/v4-ontology/src/states/lifecycle.rs",
+        "line": 53
+      },
+      {
+        "Emit": "",
+        "From": "ServerSupervisorState::Serving",
+        "Guard": "",
+        "Object": "ServerSupervisor",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/lifecycle.rs:53",
+        "To": "ServerSupervisorState::Failed",
+        "_initial": "Stopped",
+        "_module": "",
+        "_terminal": "Stopped,Failed",
+        "file": "operators/v4-ontology/src/states/lifecycle.rs",
+        "line": 53
+      },
+      {
+        "Emit": "",
+        "From": "ServerSupervisorState::Restarting",
+        "Guard": "",
+        "Object": "ServerSupervisor",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/lifecycle.rs:53",
+        "To": "ServerSupervisorState::Draining",
+        "_initial": "Stopped",
+        "_module": "",
+        "_terminal": "Stopped,Failed",
+        "file": "operators/v4-ontology/src/states/lifecycle.rs",
+        "line": 53
+      },
+      {
+        "Emit": "",
+        "From": "ServerSupervisorState::Restarting",
+        "Guard": "",
+        "Object": "ServerSupervisor",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/lifecycle.rs:53",
+        "To": "ServerSupervisorState::Serving",
+        "_initial": "Stopped",
+        "_module": "",
+        "_terminal": "Stopped,Failed",
+        "file": "operators/v4-ontology/src/states/lifecycle.rs",
+        "line": 53
+      },
+      {
+        "Emit": "",
+        "From": "ServerSupervisorState::Restarting",
+        "Guard": "",
+        "Object": "ServerSupervisor",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/lifecycle.rs:53",
+        "To": "ServerSupervisorState::Failed",
+        "_initial": "Stopped",
+        "_module": "",
+        "_terminal": "Stopped,Failed",
+        "file": "operators/v4-ontology/src/states/lifecycle.rs",
+        "line": 53
+      },
+      {
+        "Emit": "",
+        "From": "ServerSupervisorState::Draining",
+        "Guard": "",
+        "Object": "ServerSupervisor",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/lifecycle.rs:53",
+        "To": "ServerSupervisorState::Serving",
+        "_initial": "Stopped",
+        "_module": "",
+        "_terminal": "Stopped,Failed",
+        "file": "operators/v4-ontology/src/states/lifecycle.rs",
+        "line": 53
+      },
+      {
+        "Emit": "",
+        "From": "ServerSupervisorState::Draining",
+        "Guard": "",
+        "Object": "ServerSupervisor",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/lifecycle.rs:53",
+        "To": "ServerSupervisorState::Stopped",
+        "_initial": "Stopped",
+        "_module": "",
+        "_terminal": "Stopped,Failed",
+        "file": "operators/v4-ontology/src/states/lifecycle.rs",
+        "line": 53
+      },
+      {
+        "Emit": "",
+        "From": "ServerSupervisorState::Draining",
+        "Guard": "",
+        "Object": "ServerSupervisor",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/lifecycle.rs:53",
+        "To": "ServerSupervisorState::Failed",
+        "_initial": "Stopped",
+        "_module": "",
+        "_terminal": "Stopped,Failed",
+        "file": "operators/v4-ontology/src/states/lifecycle.rs",
+        "line": 53
+      },
+      {
+        "Emit": "",
+        "From": "ServerSupervisorState::Failed",
+        "Guard": "",
+        "Object": "ServerSupervisor",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/lifecycle.rs:53",
+        "To": "ServerSupervisorState::Stopped",
+        "_initial": "Stopped",
+        "_module": "",
+        "_terminal": "Stopped,Failed",
+        "file": "operators/v4-ontology/src/states/lifecycle.rs",
+        "line": 53
+      },
+      {
+        "Emit": "",
+        "From": "HandoffLeaseState::Active",
+        "Guard": "",
+        "Object": "HandoffLease",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/lifecycle.rs:217",
+        "To": "HandoffLeaseState::Checkpointed",
+        "_initial": "Active",
+        "_module": "",
+        "_terminal": "Closed,Expired",
+        "file": "operators/v4-ontology/src/states/lifecycle.rs",
+        "line": 217
+      },
+      {
+        "Emit": "",
+        "From": "HandoffLeaseState::Active",
+        "Guard": "",
+        "Object": "HandoffLease",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/lifecycle.rs:217",
+        "To": "HandoffLeaseState::Closed",
+        "_initial": "Active",
+        "_module": "",
+        "_terminal": "Closed,Expired",
+        "file": "operators/v4-ontology/src/states/lifecycle.rs",
+        "line": 217
+      },
+      {
+        "Emit": "",
+        "From": "HandoffLeaseState::Active",
+        "Guard": "",
+        "Object": "HandoffLease",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/lifecycle.rs:217",
+        "To": "HandoffLeaseState::Expired",
+        "_initial": "Active",
+        "_module": "",
+        "_terminal": "Closed,Expired",
+        "file": "operators/v4-ontology/src/states/lifecycle.rs",
+        "line": 217
+      },
+      {
+        "Emit": "",
+        "From": "HandoffLeaseState::Checkpointed",
+        "Guard": "",
+        "Object": "HandoffLease",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/lifecycle.rs:217",
+        "To": "HandoffLeaseState::Detached",
+        "_initial": "Active",
+        "_module": "",
+        "_terminal": "Closed,Expired",
+        "file": "operators/v4-ontology/src/states/lifecycle.rs",
+        "line": 217
+      },
+      {
+        "Emit": "",
+        "From": "HandoffLeaseState::Checkpointed",
+        "Guard": "",
+        "Object": "HandoffLease",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/lifecycle.rs:217",
+        "To": "HandoffLeaseState::Closed",
+        "_initial": "Active",
+        "_module": "",
+        "_terminal": "Closed,Expired",
+        "file": "operators/v4-ontology/src/states/lifecycle.rs",
+        "line": 217
+      },
+      {
+        "Emit": "",
+        "From": "HandoffLeaseState::Checkpointed",
+        "Guard": "",
+        "Object": "HandoffLease",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/lifecycle.rs:217",
+        "To": "HandoffLeaseState::Expired",
+        "_initial": "Active",
+        "_module": "",
+        "_terminal": "Closed,Expired",
+        "file": "operators/v4-ontology/src/states/lifecycle.rs",
+        "line": 217
+      },
+      {
+        "Emit": "",
+        "From": "HandoffLeaseState::Detached",
+        "Guard": "",
+        "Object": "HandoffLease",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/lifecycle.rs:217",
+        "To": "HandoffLeaseState::Reattached",
+        "_initial": "Active",
+        "_module": "",
+        "_terminal": "Closed,Expired",
+        "file": "operators/v4-ontology/src/states/lifecycle.rs",
+        "line": 217
+      },
+      {
+        "Emit": "",
+        "From": "HandoffLeaseState::Detached",
+        "Guard": "",
+        "Object": "HandoffLease",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/lifecycle.rs:217",
+        "To": "HandoffLeaseState::Expired",
+        "_initial": "Active",
+        "_module": "",
+        "_terminal": "Closed,Expired",
+        "file": "operators/v4-ontology/src/states/lifecycle.rs",
+        "line": 217
+      },
+      {
+        "Emit": "",
+        "From": "HandoffLeaseState::Reattached",
+        "Guard": "",
+        "Object": "HandoffLease",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/lifecycle.rs:217",
+        "To": "HandoffLeaseState::Active",
+        "_initial": "Active",
+        "_module": "",
+        "_terminal": "Closed,Expired",
+        "file": "operators/v4-ontology/src/states/lifecycle.rs",
+        "line": 217
+      },
+      {
+        "Emit": "",
+        "From": "HandoffLeaseState::Reattached",
+        "Guard": "",
+        "Object": "HandoffLease",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/lifecycle.rs:217",
+        "To": "HandoffLeaseState::Closed",
+        "_initial": "Active",
+        "_module": "",
+        "_terminal": "Closed,Expired",
+        "file": "operators/v4-ontology/src/states/lifecycle.rs",
+        "line": 217
+      },
+      {
+        "Emit": "",
+        "From": "HandoffLeaseState::Reattached",
+        "Guard": "",
+        "Object": "HandoffLease",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/lifecycle.rs:217",
+        "To": "HandoffLeaseState::Expired",
+        "_initial": "Active",
+        "_module": "",
+        "_terminal": "Closed,Expired",
+        "file": "operators/v4-ontology/src/states/lifecycle.rs",
+        "line": 217
+      },
+      {
+        "Emit": "",
+        "From": "ProviderHealthState::Healthy",
+        "Guard": "",
+        "Object": "ProviderHealth",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/routing.rs:43",
+        "To": "ProviderHealthState::Healthy",
+        "_initial": "Healthy",
+        "_module": "",
+        "_terminal": "Disabled",
+        "file": "operators/v4-ontology/src/states/routing.rs",
+        "line": 43
+      },
+      {
+        "Emit": "",
+        "From": "ProviderHealthState::Healthy",
+        "Guard": "",
+        "Object": "ProviderHealth",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/routing.rs:43",
+        "To": "ProviderHealthState::Degraded",
+        "_initial": "Healthy",
+        "_module": "",
+        "_terminal": "Disabled",
+        "file": "operators/v4-ontology/src/states/routing.rs",
+        "line": 43
+      },
+      {
+        "Emit": "",
+        "From": "ProviderHealthState::Healthy",
+        "Guard": "",
+        "Object": "ProviderHealth",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/routing.rs:43",
+        "To": "ProviderHealthState::CoolingDown",
+        "_initial": "Healthy",
+        "_module": "",
+        "_terminal": "Disabled",
+        "file": "operators/v4-ontology/src/states/routing.rs",
+        "line": 43
+      },
+      {
+        "Emit": "",
+        "From": "ProviderHealthState::Healthy",
+        "Guard": "",
+        "Object": "ProviderHealth",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/routing.rs:43",
+        "To": "ProviderHealthState::Disabled",
+        "_initial": "Healthy",
+        "_module": "",
+        "_terminal": "Disabled",
+        "file": "operators/v4-ontology/src/states/routing.rs",
+        "line": 43
+      },
+      {
+        "Emit": "",
+        "From": "ProviderHealthState::Degraded",
+        "Guard": "",
+        "Object": "ProviderHealth",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/routing.rs:43",
+        "To": "ProviderHealthState::Healthy",
+        "_initial": "Healthy",
+        "_module": "",
+        "_terminal": "Disabled",
+        "file": "operators/v4-ontology/src/states/routing.rs",
+        "line": 43
+      },
+      {
+        "Emit": "",
+        "From": "ProviderHealthState::Degraded",
+        "Guard": "",
+        "Object": "ProviderHealth",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/routing.rs:43",
+        "To": "ProviderHealthState::CoolingDown",
+        "_initial": "Healthy",
+        "_module": "",
+        "_terminal": "Disabled",
+        "file": "operators/v4-ontology/src/states/routing.rs",
+        "line": 43
+      },
+      {
+        "Emit": "",
+        "From": "ProviderHealthState::Degraded",
+        "Guard": "",
+        "Object": "ProviderHealth",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/routing.rs:43",
+        "To": "ProviderHealthState::Disabled",
+        "_initial": "Healthy",
+        "_module": "",
+        "_terminal": "Disabled",
+        "file": "operators/v4-ontology/src/states/routing.rs",
+        "line": 43
+      },
+      {
+        "Emit": "",
+        "From": "ProviderHealthState::CoolingDown",
+        "Guard": "",
+        "Object": "ProviderHealth",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/routing.rs:43",
+        "To": "ProviderHealthState::CoolingDown",
+        "_initial": "Healthy",
+        "_module": "",
+        "_terminal": "Disabled",
+        "file": "operators/v4-ontology/src/states/routing.rs",
+        "line": 43
+      },
+      {
+        "Emit": "",
+        "From": "ProviderHealthState::CoolingDown",
+        "Guard": "",
+        "Object": "ProviderHealth",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/routing.rs:43",
+        "To": "ProviderHealthState::HalfOpenProbe",
+        "_initial": "Healthy",
+        "_module": "",
+        "_terminal": "Disabled",
+        "file": "operators/v4-ontology/src/states/routing.rs",
+        "line": 43
+      },
+      {
+        "Emit": "",
+        "From": "ProviderHealthState::CoolingDown",
+        "Guard": "",
+        "Object": "ProviderHealth",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/routing.rs:43",
+        "To": "ProviderHealthState::Disabled",
+        "_initial": "Healthy",
+        "_module": "",
+        "_terminal": "Disabled",
+        "file": "operators/v4-ontology/src/states/routing.rs",
+        "line": 43
+      },
+      {
+        "Emit": "",
+        "From": "ProviderHealthState::HalfOpenProbe",
+        "Guard": "",
+        "Object": "ProviderHealth",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/routing.rs:43",
+        "To": "ProviderHealthState::Healthy",
+        "_initial": "Healthy",
+        "_module": "",
+        "_terminal": "Disabled",
+        "file": "operators/v4-ontology/src/states/routing.rs",
+        "line": 43
+      },
+      {
+        "Emit": "",
+        "From": "ProviderHealthState::HalfOpenProbe",
+        "Guard": "",
+        "Object": "ProviderHealth",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/routing.rs:43",
+        "To": "ProviderHealthState::CoolingDown",
+        "_initial": "Healthy",
+        "_module": "",
+        "_terminal": "Disabled",
+        "file": "operators/v4-ontology/src/states/routing.rs",
+        "line": 43
+      },
+      {
+        "Emit": "",
+        "From": "ProviderHealthState::HalfOpenProbe",
+        "Guard": "",
+        "Object": "ProviderHealth",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/routing.rs:43",
+        "To": "ProviderHealthState::CoolingDown",
+        "_initial": "Healthy",
+        "_module": "",
+        "_terminal": "Disabled",
+        "file": "operators/v4-ontology/src/states/routing.rs",
+        "line": 43
+      },
+      {
+        "Emit": "",
+        "From": "ProviderHealthState::HalfOpenProbe",
+        "Guard": "",
+        "Object": "ProviderHealth",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/routing.rs:43",
+        "To": "ProviderHealthState::Disabled",
+        "_initial": "Healthy",
+        "_module": "",
+        "_terminal": "Disabled",
+        "file": "operators/v4-ontology/src/states/routing.rs",
+        "line": 43
+      },
+      {
+        "Emit": "",
+        "From": "ProviderHealthState::Disabled",
+        "Guard": "",
+        "Object": "ProviderHealth",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/routing.rs:43",
+        "To": "ProviderHealthState::Healthy",
+        "_initial": "Healthy",
+        "_module": "",
+        "_terminal": "Disabled",
+        "file": "operators/v4-ontology/src/states/routing.rs",
+        "line": 43
+      },
+      {
+        "Emit": "",
+        "From": "ActiveKeySlotState::Idle",
+        "Guard": "",
+        "Object": "ActiveKeySlot",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/routing.rs:168",
+        "To": "ActiveKeySlotState::Leased",
+        "_initial": "Idle",
+        "_module": "",
+        "_terminal": "Idle",
+        "file": "operators/v4-ontology/src/states/routing.rs",
+        "line": 168
+      },
+      {
+        "Emit": "",
+        "From": "ActiveKeySlotState::Idle",
+        "Guard": "",
+        "Object": "ActiveKeySlot",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/routing.rs:168",
+        "To": "ActiveKeySlotState::CoolingDown",
+        "_initial": "Idle",
+        "_module": "",
+        "_terminal": "Idle",
+        "file": "operators/v4-ontology/src/states/routing.rs",
+        "line": 168
+      },
+      {
+        "Emit": "",
+        "From": "ActiveKeySlotState::Leased",
+        "Guard": "",
+        "Object": "ActiveKeySlot",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/routing.rs:168",
+        "To": "ActiveKeySlotState::Idle",
+        "_initial": "Idle",
+        "_module": "",
+        "_terminal": "Idle",
+        "file": "operators/v4-ontology/src/states/routing.rs",
+        "line": 168
+      },
+      {
+        "Emit": "",
+        "From": "ActiveKeySlotState::Leased",
+        "Guard": "",
+        "Object": "ActiveKeySlot",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/routing.rs:168",
+        "To": "ActiveKeySlotState::CoolingDown",
+        "_initial": "Idle",
+        "_module": "",
+        "_terminal": "Idle",
+        "file": "operators/v4-ontology/src/states/routing.rs",
+        "line": 168
+      },
+      {
+        "Emit": "",
+        "From": "ActiveKeySlotState::CoolingDown",
+        "Guard": "",
+        "Object": "ActiveKeySlot",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/routing.rs:168",
+        "To": "ActiveKeySlotState::Idle",
+        "_initial": "Idle",
+        "_module": "",
+        "_terminal": "Idle",
+        "file": "operators/v4-ontology/src/states/routing.rs",
+        "line": 168
+      },
+      {
+        "Emit": "",
+        "From": "ResponseDeliveryState::RawBuffered",
+        "Guard": "",
+        "Object": "ResponseDelivery",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/settlement.rs:56",
+        "To": "ResponseDeliveryState::CompatAdjusted",
+        "_initial": "RawBuffered",
+        "_module": "",
+        "_terminal": "RefillRequested,Empty502,ProcessError599,FrameCommitted,StreamAborted",
+        "file": "operators/v4-ontology/src/states/settlement.rs",
+        "line": 56
+      },
+      {
+        "Emit": "",
+        "From": "ResponseDeliveryState::CompatAdjusted",
+        "Guard": "",
+        "Object": "ResponseDelivery",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/settlement.rs:56",
+        "To": "ResponseDeliveryState::Normalized",
+        "_initial": "RawBuffered",
+        "_module": "",
+        "_terminal": "RefillRequested,Empty502,ProcessError599,FrameCommitted,StreamAborted",
+        "file": "operators/v4-ontology/src/states/settlement.rs",
+        "line": 56
+      },
+      {
+        "Emit": "",
+        "From": "ResponseDeliveryState::Normalized",
+        "Guard": "",
+        "Object": "ResponseDelivery",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/settlement.rs:56",
+        "To": "ResponseDeliveryState::ToolHarvested",
+        "_initial": "RawBuffered",
+        "_module": "",
+        "_terminal": "RefillRequested,Empty502,ProcessError599,FrameCommitted,StreamAborted",
+        "file": "operators/v4-ontology/src/states/settlement.rs",
+        "line": 56
+      },
+      {
+        "Emit": "",
+        "From": "ResponseDeliveryState::ToolHarvested",
+        "Guard": "",
+        "Object": "ResponseDelivery",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/settlement.rs:56",
+        "To": "ResponseDeliveryState::Deliverable",
+        "_initial": "RawBuffered",
+        "_module": "",
+        "_terminal": "RefillRequested,Empty502,ProcessError599,FrameCommitted,StreamAborted",
+        "file": "operators/v4-ontology/src/states/settlement.rs",
+        "line": 56
+      },
+      {
+        "Emit": "",
+        "From": "ResponseDeliveryState::ToolHarvested",
+        "Guard": "",
+        "Object": "ResponseDelivery",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/settlement.rs:56",
+        "To": "ResponseDeliveryState::RefillRequested",
+        "_initial": "RawBuffered",
+        "_module": "",
+        "_terminal": "RefillRequested,Empty502,ProcessError599,FrameCommitted,StreamAborted",
+        "file": "operators/v4-ontology/src/states/settlement.rs",
+        "line": 56
+      },
+      {
+        "Emit": "",
+        "From": "ResponseDeliveryState::ToolHarvested",
+        "Guard": "",
+        "Object": "ResponseDelivery",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/settlement.rs:56",
+        "To": "ResponseDeliveryState::Empty502",
+        "_initial": "RawBuffered",
+        "_module": "",
+        "_terminal": "RefillRequested,Empty502,ProcessError599,FrameCommitted,StreamAborted",
+        "file": "operators/v4-ontology/src/states/settlement.rs",
+        "line": 56
+      },
+      {
+        "Emit": "",
+        "From": "ResponseDeliveryState::ToolHarvested",
+        "Guard": "",
+        "Object": "ResponseDelivery",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/settlement.rs:56",
+        "To": "ResponseDeliveryState::ProcessError599",
+        "_initial": "RawBuffered",
+        "_module": "",
+        "_terminal": "RefillRequested,Empty502,ProcessError599,FrameCommitted,StreamAborted",
+        "file": "operators/v4-ontology/src/states/settlement.rs",
+        "line": 56
+      },
+      {
+        "Emit": "",
+        "From": "ResponseDeliveryState::Deliverable",
+        "Guard": "",
+        "Object": "ResponseDelivery",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/settlement.rs:56",
+        "To": "ResponseDeliveryState::Streaming",
+        "_initial": "RawBuffered",
+        "_module": "",
+        "_terminal": "RefillRequested,Empty502,ProcessError599,FrameCommitted,StreamAborted",
+        "file": "operators/v4-ontology/src/states/settlement.rs",
+        "line": 56
+      },
+      {
+        "Emit": "",
+        "From": "ResponseDeliveryState::Deliverable",
+        "Guard": "",
+        "Object": "ResponseDelivery",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/settlement.rs:56",
+        "To": "ResponseDeliveryState::FrameCommitted",
+        "_initial": "RawBuffered",
+        "_module": "",
+        "_terminal": "RefillRequested,Empty502,ProcessError599,FrameCommitted,StreamAborted",
+        "file": "operators/v4-ontology/src/states/settlement.rs",
+        "line": 56
+      },
+      {
+        "Emit": "",
+        "From": "ResponseDeliveryState::Streaming",
+        "Guard": "",
+        "Object": "ResponseDelivery",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/settlement.rs:56",
+        "To": "ResponseDeliveryState::Streaming",
+        "_initial": "RawBuffered",
+        "_module": "",
+        "_terminal": "RefillRequested,Empty502,ProcessError599,FrameCommitted,StreamAborted",
+        "file": "operators/v4-ontology/src/states/settlement.rs",
+        "line": 56
+      },
+      {
+        "Emit": "",
+        "From": "ResponseDeliveryState::Streaming",
+        "Guard": "",
+        "Object": "ResponseDelivery",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/settlement.rs:56",
+        "To": "ResponseDeliveryState::FrameCommitted",
+        "_initial": "RawBuffered",
+        "_module": "",
+        "_terminal": "RefillRequested,Empty502,ProcessError599,FrameCommitted,StreamAborted",
+        "file": "operators/v4-ontology/src/states/settlement.rs",
+        "line": 56
+      },
+      {
+        "Emit": "",
+        "From": "ResponseDeliveryState::Streaming",
+        "Guard": "",
+        "Object": "ResponseDelivery",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/settlement.rs:56",
+        "To": "ResponseDeliveryState::StreamAborted",
+        "_initial": "RawBuffered",
+        "_module": "",
+        "_terminal": "RefillRequested,Empty502,ProcessError599,FrameCommitted,StreamAborted",
+        "file": "operators/v4-ontology/src/states/settlement.rs",
+        "line": 56
+      },
+      {
+        "Emit": "",
+        "From": "ErrorSettlementState::Err01SourceRaised",
+        "Guard": "",
+        "Object": "ErrorSettlement",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/settlement.rs:171",
+        "To": "ErrorSettlementState::Err02Classified",
+        "_initial": "Err01SourceRaised",
+        "_module": "",
+        "_terminal": "RecoverNextAttempt,Err06TerminalProjected",
+        "file": "operators/v4-ontology/src/states/settlement.rs",
+        "line": 171
+      },
+      {
+        "Emit": "",
+        "From": "ErrorSettlementState::Err02Classified",
+        "Guard": "",
+        "Object": "ErrorSettlement",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/settlement.rs:171",
+        "To": "ErrorSettlementState::Err03TargetLocalAction",
+        "_initial": "Err01SourceRaised",
+        "_module": "",
+        "_terminal": "RecoverNextAttempt,Err06TerminalProjected",
+        "file": "operators/v4-ontology/src/states/settlement.rs",
+        "line": 171
+      },
+      {
+        "Emit": "",
+        "From": "ErrorSettlementState::Err03TargetLocalAction",
+        "Guard": "",
+        "Object": "ErrorSettlement",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/settlement.rs:171",
+        "To": "ErrorSettlementState::Err04TargetExhaustion",
+        "_initial": "Err01SourceRaised",
+        "_module": "",
+        "_terminal": "RecoverNextAttempt,Err06TerminalProjected",
+        "file": "operators/v4-ontology/src/states/settlement.rs",
+        "line": 171
+      },
+      {
+        "Emit": "",
+        "From": "ErrorSettlementState::Err04TargetExhaustion",
+        "Guard": "",
+        "Object": "ErrorSettlement",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/settlement.rs:171",
+        "To": "ErrorSettlementState::Err05ExecutionDecision",
+        "_initial": "Err01SourceRaised",
+        "_module": "",
+        "_terminal": "RecoverNextAttempt,Err06TerminalProjected",
+        "file": "operators/v4-ontology/src/states/settlement.rs",
+        "line": 171
+      },
+      {
+        "Emit": "",
+        "From": "ErrorSettlementState::Err05ExecutionDecision",
+        "Guard": "",
+        "Object": "ErrorSettlement",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/settlement.rs:171",
+        "To": "ErrorSettlementState::RecoverNextAttempt",
+        "_initial": "Err01SourceRaised",
+        "_module": "",
+        "_terminal": "RecoverNextAttempt,Err06TerminalProjected",
+        "file": "operators/v4-ontology/src/states/settlement.rs",
+        "line": 171
+      },
+      {
+        "Emit": "",
+        "From": "ErrorSettlementState::Err05ExecutionDecision",
+        "Guard": "",
+        "Object": "ErrorSettlement",
+        "Op": "",
+        "Source": "operators/v4-ontology/src/states/settlement.rs:171",
+        "To": "ErrorSettlementState::Err06TerminalProjected",
+        "_initial": "Err01SourceRaised",
+        "_module": "",
+        "_terminal": "RecoverNextAttempt,Err06TerminalProjected",
+        "file": "operators/v4-ontology/src/states/settlement.rs",
+        "line": 171
+      }
+    ]
+  },
+  "topology_errors": [],
+  "zero_branch_errors": [],
+  "zero_debt": true
+}

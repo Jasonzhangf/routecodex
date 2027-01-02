@@ -375,7 +375,7 @@ pub(crate) fn post_commit_terminal_frame(block: &[u8], err_msg: &str) -> Vec<u8>
         .filter_map(|line| line.strip_prefix("data:"))
         .filter_map(|data| serde_json::from_str::<Value>(data.trim()).ok())
         .fold(false, |acc, value| logic::or(acc, cmp::eq(value.get("type").and_then(Value::as_str), Some("response.failed")))));
-    mux::mux2_owned(native, block.to_vec(), format_explicit_responses_failure(err_msg))
+    mux::mux2_lazy(native, block, |block| block.to_vec(), |_| format_explicit_responses_failure(err_msg))
 }
 fn format_post_commit_failure(is_responses: bool, kind: &str, code: &str, message: &str) -> Vec<u8> {
     let error = serde_json::json!({ "type": kind, "code": code, "message": message });

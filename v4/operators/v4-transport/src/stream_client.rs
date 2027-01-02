@@ -26,8 +26,8 @@ pub use crate::stream_observe::{
 const STREAM_CHANNEL_CAPACITY: usize = 32;
 
 fn next_frame_end(pending: &[u8]) -> Option<usize> {
-    let lf = pending.windows(2).position(|w| w == b"\n\n").map(|p| p + 2);
-    lf.or_else(|| pending.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4))
+    let end = |pat: &[u8]| pending.windows(pat.len()).position(|w| w == pat).map(|p| p + pat.len());
+    end(b"\n\n").into_iter().chain(end(b"\r\n\r\n")).min()
 }
 
 /// Optional incremental SSE line translator hook decoupling `v4-transport` from `v4-protocol`.

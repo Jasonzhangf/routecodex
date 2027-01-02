@@ -1,0 +1,8 @@
+Traceback (most recent call last):
+  File "/Volumes/extension/playground/routecodex/bug0053-terminal-20270101/v4/.agents/skills/verify-routecodex-v4/scripts/verify_sse_failure.py", line 194, in <module>
+    main()
+    ~~~~^^
+  File "/Volumes/extension/playground/routecodex/bug0053-terminal-20270101/v4/.agents/skills/verify-routecodex-v4/scripts/verify_sse_failure.py", line 174, in main
+    assert '"delta":"preserve-me"' in record["body"], record
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: {'stream': True, 'status': 200, 'body': 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"probe"}\n\n: upstream keepalive\n\nevent: response.failed\ndata: {"response":{"error":{"code":"rate_limit_error","message":"upstream response failed","type":"rate_limit_error"},"status":"failed"},"type":"response.failed"}\n\n', 'elapsed_ms': 478}

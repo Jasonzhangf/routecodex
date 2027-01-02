@@ -43,7 +43,7 @@ class Upstream(BaseHTTPRequestHandler):
             self.wfile.flush()
             self.close_connection = True
             return
-        if self.server.mode in ("committed-error", "coalesced-error", "native-failure"):
+        if self.server.mode in ("committed-error", "coalesced-error", "native-failure", "mixed-newline"):
             self.wfile.write(b'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"probe"}\n\n')
             self.wfile.flush()
             assert self.server.committed.wait(timeout=5), "client did not observe the committed delta"
@@ -54,6 +54,8 @@ class Upstream(BaseHTTPRequestHandler):
         if self.server.mode == "coalesced-error":
             prefix = b'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"preserve-me"}\n\n'
         terminal = b'event: error\ndata: {"type":"error","error":{"type":"rate_limit_error","message":"synthetic busy"}}\n\n'
+        if self.server.mode == "mixed-newline":
+            prefix = b'event: response.output_text.delta\r\ndata: {"type":"response.output_text.delta","delta":"preserve-me"}\r\n\r\n'
         if self.server.mode == "native-failure":
             terminal = b'event: response.failed\ndata: ' + json.dumps(NATIVE_FAILURE).encode() + b'\n\n'
         self.wfile.write(prefix + terminal)
@@ -66,7 +68,7 @@ def main():
     parser.add_argument("--binary", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--stream", choices=("true", "false"), default="true")
-    parser.add_argument("--mode", choices=("error", "truncated", "committed-error", "coalesced-error", "native-failure"), default="error")
+    parser.add_argument("--mode", choices=("error", "truncated", "committed-error", "coalesced-error", "native-failure", "mixed-newline"), default="error")
     args = parser.parse_args()
     output = pathlib.Path(args.output).resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -131,7 +133,7 @@ tiers = [[{{ provider = "synthetic", model = "m1" }}]]
                         conn.request("POST", "/v1/responses", json.dumps({"model": "m1", "input": "probe", "stream": streaming}), {"Content-Type": "application/json"})
                         response = conn.getresponse()
                         initial = b""
-                        if args.mode in ("committed-error", "coalesced-error", "native-failure"):
+                        if args.mode in ("committed-error", "coalesced-error", "native-failure", "mixed-newline"):
                             initial = response.readline() + response.readline() + response.readline()
                             assert b"response.output_text.delta" in initial, initial
                             upstream.committed.set()
@@ -156,19 +158,20 @@ tiers = [[{{ provider = "synthetic", model = "m1" }}]]
                 process.terminate()
                 process.wait(timeout=10)
         (output / "observations.json").write_text(json.dumps({"client": observations, "upstream_requests": upstream.requests}, indent=2))
-    if args.mode in ("committed-error", "coalesced-error", "native-failure"):
+    if args.mode in ("committed-error", "coalesced-error", "native-failure", "mixed-newline"):
         assert len(upstream.requests) == 1, upstream.requests
         [record] = observations
         assert record.get("status") == 200, record
-        terminal = [frame for frame in record["body"].strip().split("\n\n") if frame.startswith("event: response.failed\n")]
-        assert len(terminal) == 1 and record["body"].strip().endswith(terminal[0]), record
+        frames = record["body"].strip().replace("\r\n\r\n", "\n\n").split("\n\n")
+        terminal = [frame for frame in frames if frame.startswith("event: response.failed\n")]
+        assert len(terminal) == 1 and frames[-1] == terminal[0], record
         payload = json.loads(terminal[0].split("\ndata: ", 1)[1])
         assert payload["response"]["status"] == "failed", payload
         if args.mode == "native-failure":
             assert payload == NATIVE_FAILURE, payload
         else:
             assert payload["response"]["error"]["type"] == "rate_limit_error", payload
-        if args.mode == "coalesced-error":
+        if args.mode in ("coalesced-error", "mixed-newline"):
             assert '"delta":"preserve-me"' in record["body"], record
             assert record["body"].index('"delta":"preserve-me"') < record["body"].index("event: response.failed"), record
         print("PASS: committed Responses stream ends normally with response.failed")

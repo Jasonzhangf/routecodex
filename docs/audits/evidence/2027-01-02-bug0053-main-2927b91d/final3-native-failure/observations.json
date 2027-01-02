@@ -1,0 +1,17 @@
+{
+  "client": [
+    {
+      "stream": true,
+      "status": 200,
+      "body": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"probe\"}\n\n: upstream keepalive\n\nevent: response.failed\ndata: {\"type\": \"response.failed\", \"sequence_number\": 19, \"response\": {\"id\": \"resp-native\", \"status\": \"failed\", \"output\": [{\"id\": \"msg-native\", \"type\": \"message\"}], \"usage\": {\"input_tokens\": 17, \"output_tokens\": 3}, \"error\": {\"type\": \"invalid_request_error\", \"code\": \"native_code\", \"message\": \"native detail\"}}}\n\n",
+      "elapsed_ms": 414
+    }
+  ],
+  "upstream_requests": [
+    {
+      "input": "probe",
+      "model": "m1",
+      "stream": true
+    }
+  ]
+}

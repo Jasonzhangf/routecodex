@@ -1,0 +1,21 @@
+{
+  "client": [
+    {
+      "stream": true,
+      "transport": "abort-before-headers",
+      "elapsed_ms": 2
+    },
+    {
+      "stream": true,
+      "transport": "abort-before-headers",
+      "elapsed_ms": 1
+    }
+  ],
+  "upstream_requests": [
+    {
+      "input": "probe",
+      "model": "m1",
+      "stream": true
+    }
+  ]
+}
