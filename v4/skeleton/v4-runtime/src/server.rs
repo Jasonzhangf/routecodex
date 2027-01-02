@@ -6,7 +6,9 @@ use std::collections::VecDeque;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Path, State};
@@ -34,7 +36,30 @@ mod console_meta;
 
 use console_meta::{
     build_health_payload, build_inspect_payload, extract_console_meta, parse_gemini_model_action,
+    SERVER_DRAIN_TIMEOUT_MS, SSE_KEEPALIVE_FRAME, SSE_KEEPALIVE_INTERVAL_MS,
 };
+
+type DrainTracker = (Arc<AtomicUsize>, Arc<Notify>);
+
+pub(super) struct InFlightGuard {
+    active: Arc<AtomicUsize>,
+    notify: Arc<Notify>,
+}
+
+impl InFlightGuard {
+    pub(super) fn acquire(active: &Arc<AtomicUsize>, notify: &Arc<Notify>) -> Self {
+        active.fetch_add(1, Ordering::AcqRel);
+        Self { active: active.clone(), notify: notify.clone() }
+    }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if self.active.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.notify.notify_waiters();
+        }
+    }
+}
 
 struct AbortEntryGuard {
     state: Arc<AppState>,
@@ -43,19 +68,12 @@ struct AbortEntryGuard {
 
 impl Drop for AbortEntryGuard {
     fn drop(&mut self) {
-        if let Ok(mut map) = self.state.abort_map.lock() {
-            map.remove(&self.addr);
-        }
+        if let Ok(mut map) = self.state.abort_map.lock() { map.remove(&self.addr); }
     }
 }
 
 async fn get_health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    Json(build_health_payload(
-        state.generation,
-        state.supervisor_pid,
-        state.server.id().as_str(),
-        state.server.port(),
-    ))
+    Json(build_health_payload(state.generation, state.supervisor_pid, state.server.id().as_str(), state.server.port()))
 }
 
 async fn get_models(State(state): State<Arc<AppState>>) -> impl IntoResponse {
@@ -68,12 +86,9 @@ async fn get_inspect(State(state): State<Arc<AppState>>) -> impl IntoResponse {
 
 async fn trigger_transport_abort(state: &AppState, peer: SocketAddr, reason: &str) -> Response {
     tracing::warn!(%peer, %reason, "aborting client connection on terminal upstream failure");
-    let maybe_notify = state.abort_map.lock().ok().and_then(|m| m.get(&peer).cloned());
-    if let Some(notify) = maybe_notify {
-        notify.notify_one();
-        std::future::pending::<Response>().await
-    } else {
-        StatusCode::BAD_GATEWAY.into_response()
+    match state.abort_map.lock().ok().and_then(|m| m.get(&peer).cloned()) {
+        Some(notify) => { notify.notify_one(); std::future::pending::<Response>().await }
+        None => StatusCode::BAD_GATEWAY.into_response(),
     }
 }
 
@@ -91,21 +106,29 @@ fn build_buffered_sse_response(frames: Vec<SseFrame>) -> Response {
     resp
 }
 
-fn build_streaming_sse_response(
-    status: u16,
-    initial_chunks: Vec<Vec<u8>>,
+async fn next_sse_stream_item(
+    pending: &mut VecDeque<Vec<u8>>,
+    rx: &mut mpsc::Receiver<Result<Vec<u8>, std::io::Error>>,
+    keepalive_ms: u64,
+) -> Option<Result<Vec<u8>, std::io::Error>> {
+    if let Some(chunk) = pending.pop_front() { return Some(Ok(chunk)); }
+    match tokio::time::timeout(Duration::from_millis(keepalive_ms), rx.recv()).await {
+        Ok(item) => item,
+        Err(_) => Some(Ok(SSE_KEEPALIVE_FRAME.to_vec())),
+    }
+}
+
+pub(super) fn build_streaming_sse_response_with_keepalive(
+    status: u16, initial_chunks: Vec<Vec<u8>>,
     rx: mpsc::Receiver<Result<Vec<u8>, std::io::Error>>,
+    keepalive_ms: u64, inflight: InFlightGuard,
 ) -> Response {
-    let pending = VecDeque::from(initial_chunks);
-    let stream = futures_util::stream::unfold((pending, rx), |(mut pending, mut rx)| async move {
-        if let Some(chunk) = pending.pop_front() {
-            return Some((Ok::<Vec<u8>, std::io::Error>(chunk), (pending, rx)));
-        }
-        rx.recv().await.map(|item| (item, (pending, rx)))
+    let stream = futures_util::stream::unfold((VecDeque::from(initial_chunks), rx, inflight), move |(mut p, mut rx, g)| async move {
+        let item = next_sse_stream_item(&mut p, &mut rx, keepalive_ms).await?;
+        Some((item, (p, rx, g)))
     });
-    let code = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
     let mut resp = Response::builder()
-        .status(code)
+        .status(StatusCode::from_u16(status).unwrap_or(StatusCode::OK))
         .body(Body::from_stream(stream))
         .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response());
     sse_response_headers(&mut resp);
@@ -113,26 +136,20 @@ fn build_streaming_sse_response(
 }
 
 async fn dispatch_http_proxy(
-    state: Arc<AppState>,
-    peer: SocketAddr,
-    headers: &HeaderMap,
-    entry_protocol: WireProtocol,
-    model_hint: Option<String>,
-    req_body: Value,
-    force_stream: Option<bool>,
+    state: Arc<AppState>, peer: SocketAddr, headers: &HeaderMap, entry_protocol: WireProtocol,
+    model_hint: Option<String>, req_body: Value, force_stream: Option<bool>,
 ) -> Response {
+    let inflight = InFlightGuard::acquire(&state.active_requests, &state.drain_notify);
     let meta = extract_console_meta(headers, &req_body);
     let outcome = handle_proxy_request_with_context(
         state.clone(), entry_protocol, model_hint, req_body, force_stream,
         meta.session_id, meta.project, meta.color_key,
     ).await;
     match outcome {
-        DriverOutcome::Json { status, body } => {
-            (StatusCode::from_u16(status).unwrap_or(StatusCode::OK), Json(body)).into_response()
-        }
+        DriverOutcome::Json { status, body } => (StatusCode::from_u16(status).unwrap_or(StatusCode::OK), Json(body)).into_response(),
         DriverOutcome::Sse(frames) => build_buffered_sse_response(frames),
         DriverOutcome::StreamingSse { status, initial_chunks, rx } => {
-            build_streaming_sse_response(status, initial_chunks, rx)
+            build_streaming_sse_response_with_keepalive(status, initial_chunks, rx, SSE_KEEPALIVE_INTERVAL_MS, inflight)
         }
         DriverOutcome::TransportAbort { reason } => trigger_transport_abort(&state, peer, &reason).await,
     }
@@ -271,23 +288,45 @@ struct SharedRuntime {
     config_path: Option<PathBuf>,
 }
 
-async fn spawn_all_listeners(servers: Vec<CompiledServer>, shared: &SharedRuntime) -> Result<Vec<JoinHandle<()>>, String> {
-    let mut tasks: Vec<JoinHandle<()>> = Vec::with_capacity(servers.len() * 2);
+struct ListenerHandles {
+    axum_tasks: Vec<JoinHandle<()>>,
+    accept_tasks: Vec<JoinHandle<()>>,
+    trackers: Vec<DrainTracker>,
+}
+
+async fn spawn_all_listeners(servers: Vec<CompiledServer>, shared: &SharedRuntime) -> Result<ListenerHandles, String> {
+    let mut handles = ListenerHandles { axum_tasks: Vec::new(), accept_tasks: Vec::new(), trackers: Vec::new() };
     for srv in servers {
         let state = Arc::new(AppState::for_server(
             shared.manifest.clone(), srv, shared.health.clone(), shared.continuation.clone(),
             shared.slots.clone(), shared.events.clone(), shared.generation, shared.supervisor_pid,
             shared.config_path.clone(),
         ));
+        let tracker = (state.active_requests.clone(), state.drain_notify.clone());
         match spawn_listener(state).await {
-            Ok((axum_task, accept_task)) => { tasks.push(axum_task); tasks.push(accept_task); }
+            Ok((axum_task, accept_task)) => {
+                handles.axum_tasks.push(axum_task);
+                handles.accept_tasks.push(accept_task);
+                handles.trackers.push(tracker);
+            }
             Err(err) => {
-                for task in tasks { task.abort(); }
+                for task in handles.accept_tasks.into_iter().chain(handles.axum_tasks) { task.abort(); }
                 return Err(err);
             }
         }
     }
-    Ok(tasks)
+    Ok(handles)
+}
+
+pub(super) async fn wait_for_inflight_drain(trackers: &[DrainTracker], timeout_ms: u64) {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+    while trackers.iter().any(|(active, _)| active.load(Ordering::Acquire) > 0) {
+        if tokio::time::Instant::now() >= deadline { return; }
+        let waiters = trackers.iter().filter(|(a, _)| a.load(Ordering::Acquire) > 0).map(|(_, n)| Box::pin(n.notified()));
+        if tokio::time::timeout_at(deadline, futures_util::future::select_all(waiters)).await.is_err() {
+            return;
+        }
+    }
 }
 
 async fn wait_for_shutdown_signal(generation: u64) -> Result<(), String> {
@@ -327,11 +366,11 @@ pub async fn run_server(
         supervisor_pid: if supervisor_pid == 0 { std::process::id() } else { supervisor_pid },
         config_path,
     };
-    let tasks = spawn_all_listeners(servers, &shared).await?;
+    let handles = spawn_all_listeners(servers, &shared).await?;
     let wait_res = wait_for_shutdown_signal(shared.generation).await;
-    for task in tasks {
-        task.abort();
-    }
+    for task in handles.accept_tasks { task.abort(); }
+    wait_for_inflight_drain(&handles.trackers, SERVER_DRAIN_TIMEOUT_MS).await;
+    for task in handles.axum_tasks { task.abort(); }
     wait_res
 }
 

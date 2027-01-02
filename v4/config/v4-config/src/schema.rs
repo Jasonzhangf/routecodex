@@ -113,6 +113,8 @@ pub(crate) struct RawProviderConfig {
     #[serde(default)]
     pub(crate) enabled: Option<bool>,
     #[serde(default)]
+    pub(crate) local: Option<bool>,
+    #[serde(default)]
     pub(crate) timeout: Option<u64>,
     #[serde(alias = "sseFirstFrameTimeoutMs", default)]
     pub(crate) sse_first_frame_timeout_ms: Option<u64>,

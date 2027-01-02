@@ -98,7 +98,7 @@
     },
     {
       "path": "skeleton/v4-runtime/src/server.rs",
-      "max_loc": 360,
+      "max_loc": 390,
       "allowed_effects": ["fs", "net", "process", "sync"],
       "reason": "Thin Axum HTTP/SSE listener and route dispatch shell"
     },

@@ -531,4 +531,47 @@ tiers = [[
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn local_provider_defaults_wait_until_slot_and_floors_stale_lease_to_timeout() {
+        let toml = r#"
+version = 2
+[providers.loc]
+protocol = "openai-chat"
+baseURL = "http://127.0.0.1:8100/v1"
+local = true
+timeout = 900000
+models = ["m1"]
+[providers.loc.concurrency]
+maxInFlight = 4
+staleLeaseMs = 300000
+[providers.rem]
+protocol = "openai-chat"
+baseURL = "http://127.0.0.1:9/v1"
+timeout = 900000
+models = ["m1"]
+[providers.rem.concurrency]
+maxInFlight = 4
+staleLeaseMs = 300000
+[servers.s1]
+enabled = true
+bind = "127.0.0.1"
+port = 15400
+endpoints = ["openai-chat"]
+[servers.s1.routes.default]
+tiers = [[{ provider = "loc", model = "m1" }]]
+"#;
+        let manifest = v4_config_publish_circuit()
+            .run(&V4ConfigPublishColdPolicy::canonical(), ConfigRawSource::new(toml.to_string()))
+            .expect("circuit ok")
+            .expect("valid config");
+        let loc = manifest.provider(&ProviderId::parse("loc").unwrap()).unwrap();
+        assert!(loc.is_local());
+        assert!(loc.concurrency().wait_until_slot());
+        assert_eq!(loc.concurrency().stale_lease_ms(), 900_000);
+        let rem = manifest.provider(&ProviderId::parse("rem").unwrap()).unwrap();
+        assert!(!rem.is_local());
+        assert!(!rem.concurrency().wait_until_slot());
+        assert_eq!(rem.concurrency().stale_lease_ms(), 300_000);
+    }
 }

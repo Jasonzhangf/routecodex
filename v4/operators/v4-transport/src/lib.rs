@@ -19,7 +19,8 @@ pub use http_client::{
 };
 pub use sse_fold::fold_sse_to_completion_json;
 pub use stream_client::{
-    execute_streaming_attempt, execute_streaming_attempt_with_translator, SseLineTranslator,
+    execute_streaming_attempt, execute_streaming_attempt_with_options,
+    execute_streaming_attempt_with_translator, SseLineTranslator,
 };
 pub use stream_observe::{
     extract_terminal_sse_error, extract_usage_from_value, is_deliverable_responses_added_item,

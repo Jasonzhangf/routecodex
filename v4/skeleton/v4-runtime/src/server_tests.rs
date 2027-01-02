@@ -65,4 +65,64 @@ mod tests {
             Err("UNSUPPORTED_GEMINI_ACTION")
         );
     }
+
+    #[tokio::test]
+    async fn streaming_sse_emits_keepalive_and_releases_inflight_guard() {
+        use super::super::{build_streaming_sse_response_with_keepalive, InFlightGuard};
+        use futures_util::StreamExt;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tokio::sync::{mpsc, Notify};
+
+        let active = Arc::new(AtomicUsize::new(0));
+        let notify = Arc::new(Notify::new());
+        let guard = InFlightGuard::acquire(&active, &notify);
+        assert_eq!(active.load(Ordering::Acquire), 1);
+
+        let (tx, rx) = mpsc::channel(4);
+        let resp = build_streaming_sse_response_with_keepalive(
+            200,
+            vec![b"data: first\n\n".to_vec()],
+            rx,
+            40,
+            guard,
+        );
+        let mut body = resp.into_body().into_data_stream();
+        let first = body.next().await.expect("first").expect("ok");
+        assert_eq!(&first[..], b"data: first\n\n");
+        let ka = body.next().await.expect("keepalive").expect("ok");
+        assert_eq!(&ka[..], b": keep-alive\n\n");
+        tx.send(Ok(b"data: second\n\n".to_vec())).await.expect("send");
+        drop(tx);
+        let second = body.next().await.expect("second").expect("ok");
+        assert_eq!(&second[..], b"data: second\n\n");
+        assert!(body.next().await.is_none());
+        drop(body);
+        assert_eq!(active.load(Ordering::Acquire), 0);
+    }
+
+    #[tokio::test]
+    async fn wait_for_inflight_drain_returns_when_last_guard_drops() {
+        use super::super::{wait_for_inflight_drain, InFlightGuard};
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Arc;
+        use tokio::sync::Notify;
+
+        let active = Arc::new(AtomicUsize::new(0));
+        let notify = Arc::new(Notify::new());
+        let trackers = vec![(active.clone(), notify.clone())];
+
+        let t0 = std::time::Instant::now();
+        wait_for_inflight_drain(&trackers, 500).await;
+        assert!(t0.elapsed() < std::time::Duration::from_millis(100));
+
+        let guard = InFlightGuard::acquire(&active, &notify);
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            drop(guard);
+        });
+        let t1 = std::time::Instant::now();
+        wait_for_inflight_drain(&trackers, 1000).await;
+        assert!(t1.elapsed() < std::time::Duration::from_millis(400));
+    }
 }

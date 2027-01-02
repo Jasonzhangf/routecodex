@@ -337,4 +337,36 @@ tiers = [[{ provider = "rot", model = "m1" }]]
         assert!(is_turn_limit_400(400, r#"{"error":{"code":"session_turn_limit_exceeded"}}"#));
         assert!(!is_turn_limit_400(403, r#"{"error":{"code":"session_turn_limit_exceeded"}}"#));
     }
+
+    #[test]
+    fn effective_request_deadline_honors_longer_local_provider_timeout() {
+        let toml = r#"
+version = 2
+[providers.loc]
+protocol = "openai-chat"
+base_url = "http://127.0.0.1:8100/v1"
+local = true
+timeout = 900000
+models = ["m1"]
+[providers.short]
+protocol = "openai-chat"
+base_url = "http://127.0.0.1:9/v1"
+timeout = 30000
+models = ["m1"]
+[servers.s1]
+enabled = true
+bind = "127.0.0.1"
+port = 15302
+endpoints = ["openai-responses"]
+execution = { attempt_store = { residence_timeout_ms = 180000 } }
+[servers.s1.routes.default]
+tiers = [[{ provider = "loc", model = "m1" }]]
+[servers.s1.routes.fast]
+tiers = [[{ provider = "short", model = "m1" }]]
+"#;
+        let manifest = compile_manifest(toml);
+        let srv = manifest.server(&v4_ontology::sealed::ServerId::parse("s1").expect("sid")).expect("s1");
+        assert_eq!(effective_request_deadline_ms(&manifest, srv, &["default".to_owned()]), 900_000);
+        assert_eq!(effective_request_deadline_ms(&manifest, srv, &["fast".to_owned()]), 180_000);
+    }
 }

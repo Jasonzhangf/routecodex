@@ -9,7 +9,8 @@ use crate::http_client::{
 };
 use crate::sse_fold::fold_sse_to_completion_json;
 use crate::stream_observe::{
-    observe_sse_line_scan, SsePreCommitScan, StreamUsageAccumulator,
+    format_post_commit_sse_error_frame, observe_sse_line_scan, pre_commit_cap_ms,
+    SsePreCommitScan, StreamUsageAccumulator,
 };
 use futures_util::StreamExt;
 use std::time::Duration;
@@ -26,6 +27,9 @@ const STREAM_CHANNEL_CAPACITY: usize = 32;
 
 /// Optional incremental SSE line translator hook decoupling `v4-transport` from `v4-protocol`.
 pub trait SseLineTranslator: Send {
+    fn is_responses_output(&self) -> bool {
+        false
+    }
     fn translate_line(&mut self, line: &str) -> Vec<Vec<u8>>;
     fn finish(&mut self) -> Vec<Vec<u8>>;
 }
@@ -41,18 +45,15 @@ struct PreCommitBuffer {
     current_event: Option<String>,
     usage_acc: StreamUsageAccumulator,
     translator: Option<Box<dyn SseLineTranslator>>,
+    is_responses_output: bool,
 }
 
 impl PreCommitBuffer {
-    fn new(stream: ByteStream, translator: Option<Box<dyn SseLineTranslator>>) -> Self {
+    fn new(stream: ByteStream, translator: Option<Box<dyn SseLineTranslator>>, is_responses_output: bool) -> Self {
         Self {
-            stream,
-            raw_chunks: Vec::new(),
-            translated_initial: Vec::new(),
-            pending: Vec::new(),
-            current_event: None,
-            usage_acc: StreamUsageAccumulator::default(),
-            translator,
+            stream, raw_chunks: Vec::new(), translated_initial: Vec::new(), pending: Vec::new(),
+            current_event: None, usage_acc: StreamUsageAccumulator::default(), translator,
+            is_responses_output,
         }
     }
 }
@@ -84,6 +85,7 @@ fn scan_complete_sse_lines(
             translated_out.extend(tr.translate_line(text));
         }
         out.deliverable |= line_scan.deliverable;
+        out.active_progress |= line_scan.active_progress;
         if out.terminal_error.is_none() {
             out.terminal_error = line_scan.terminal_error;
         }
@@ -164,9 +166,10 @@ async fn forward_one_chunk(
     tx.send(Ok(bytes)).await.is_ok()
 }
 
-async fn report_stream_read_error(tx: &ChunkSender, err: reqwest::Error) {
-    let io_err = std::io::Error::new(std::io::ErrorKind::Other, err);
-    if let Err(send_err) = tx.send(Err(io_err)).await {
+async fn report_stream_read_error(tx: &ChunkSender, is_responses: bool, err: reqwest::Error) {
+    eprintln!("v4-transport post-commit stream read error: {err}");
+    let frame = format_post_commit_sse_error_frame(is_responses, &err.to_string());
+    if let Err(send_err) = tx.send(Ok(frame)).await {
         eprintln!("v4-transport stream error delivery dropped: {send_err}");
     }
 }
@@ -202,34 +205,31 @@ async fn run_stream_forwarder(
     state_ok: SealedState<ProviderAttemptState>,
     mut buf: PreCommitBuffer,
 ) {
+    let mut read_errored = false;
     loop {
         let next_item = tokio::select! {
             biased;
             () = tx.closed() => break,
             item = buf.stream.next() => item,
         };
-        let Some(chunk_res) = next_item else {
-            break;
-        };
+        let Some(chunk_res) = next_item else { break };
         match chunk_res {
             Ok(bytes) => {
-                if !forward_one_chunk(&tx, &mut buf, bytes).await {
-                    break;
-                }
+                if !forward_one_chunk(&tx, &mut buf, bytes).await { break; }
             }
             Err(err) => {
-                report_stream_read_error(&tx, err).await;
+                read_errored = true;
+                report_stream_read_error(&tx, buf.is_responses_output, err).await;
                 break;
             }
         }
     }
-    flush_stream_tail(&tx, &mut buf).await;
+    if !read_errored {
+        flush_stream_tail(&tx, &mut buf).await;
+    }
     if !usage_tx.is_closed() {
         if let Err(unsent) = usage_tx.send(buf.usage_acc.finish()) {
-            eprintln!(
-                "v4-transport usage summary dropped after close: finish={:?}",
-                unsent.finish_reason
-            );
+            eprintln!("v4-transport usage summary dropped after close: finish={:?}", unsent.finish_reason);
         }
     }
     release_attempt(state_ok);
@@ -285,6 +285,7 @@ fn finalize_eof_buffered(
 
 enum PreCommitStep {
     Continue,
+    ActiveProgress,
     TerminalError(String),
     Deliverable,
 }
@@ -305,24 +306,23 @@ fn ingest_pre_commit_piece(buf: &mut PreCommitBuffer, piece: Vec<u8>) -> PreComm
     if scan.deliverable {
         return PreCommitStep::Deliverable;
     }
+    if scan.active_progress {
+        return PreCommitStep::ActiveProgress;
+    }
     PreCommitStep::Continue
 }
 
 async fn run_pre_commit_loop(
     state: SealedState<ProviderAttemptState>,
     status: u16,
-    deadline: tokio::time::Instant,
+    first_frame_ms: u64,
+    max_deadline: tokio::time::Instant,
     mut buf: PreCommitBuffer,
 ) -> ProviderAttemptOutcome {
+    let mut idle_deadline = (tokio::time::Instant::now() + Duration::from_millis(first_frame_ms)).min(max_deadline);
     loop {
-        let next_opt = match tokio::time::timeout_at(deadline, buf.stream.next()).await {
-            Ok(opt) => opt,
-            Err(_) => {
-                return fail_transport(
-                    state,
-                    "UPSTREAM_SSE_FIRST_FRAME_TIMEOUT: no deliverable frame".to_owned(),
-                );
-            }
+        let Ok(next_opt) = tokio::time::timeout_at(idle_deadline, buf.stream.next()).await else {
+            return fail_transport(state, "UPSTREAM_SSE_FIRST_FRAME_TIMEOUT: no deliverable frame".to_owned());
         };
         let Some(next_item) = next_opt else {
             return finalize_eof_buffered(state, status, buf);
@@ -333,6 +333,9 @@ async fn run_pre_commit_loop(
         };
         match ingest_pre_commit_piece(&mut buf, piece) {
             PreCommitStep::Continue => {}
+            PreCommitStep::ActiveProgress => {
+                idle_deadline = (tokio::time::Instant::now() + Duration::from_millis(first_frame_ms)).min(max_deadline);
+            }
             PreCommitStep::TerminalError(err_msg) => return fail_http_error(state, 502, err_msg),
             PreCommitStep::Deliverable => return commit_streaming_outcome(state, status, buf),
         }
@@ -340,46 +343,41 @@ async fn run_pre_commit_loop(
 }
 
 /// Execute one upstream provider POST attempt with incremental SSE passthrough streaming.
-pub async fn execute_streaming_attempt(
-    auth: DispatchAuth,
-    req: ProviderWireRequest,
-) -> ProviderAttemptOutcome {
-    execute_streaming_attempt_inner(auth, req, None).await
+pub async fn execute_streaming_attempt(auth: DispatchAuth, req: ProviderWireRequest) -> ProviderAttemptOutcome {
+    execute_streaming_attempt_with_options(auth, req, None, false).await
 }
 
 /// Execute one upstream provider POST attempt with incremental cross-protocol SSE translation.
 pub async fn execute_streaming_attempt_with_translator(
-    auth: DispatchAuth,
-    req: ProviderWireRequest,
-    translator: Box<dyn SseLineTranslator>,
+    auth: DispatchAuth, req: ProviderWireRequest, translator: Box<dyn SseLineTranslator>,
 ) -> ProviderAttemptOutcome {
-    execute_streaming_attempt_inner(auth, req, Some(translator)).await
+    execute_streaming_attempt_with_options(auth, req, Some(translator), false).await
 }
 
-async fn execute_streaming_attempt_inner(
-    auth: DispatchAuth,
-    req: ProviderWireRequest,
-    translator: Option<Box<dyn SseLineTranslator>>,
+/// Execute one upstream streaming attempt with optional immediate commit on HTTP 200 SSE headers.
+pub async fn execute_streaming_attempt_with_options(
+    auth: DispatchAuth, req: ProviderWireRequest,
+    translator: Option<Box<dyn SseLineTranslator>>, commit_on_sse_headers: bool,
 ) -> ProviderAttemptOutcome {
     let (state, request) = match build_and_prepare_attempt(auth, &req) {
         Ok(pair) => pair,
         Err(outcome) => return outcome,
     };
-    let deadline =
-        tokio::time::Instant::now() + Duration::from_millis(effective_first_frame_timeout_ms(&req));
-    let (state, resp) = match send_headers_with_deadline(state, request, deadline).await {
+    let first_frame_ms = effective_first_frame_timeout_ms(&req);
+    let now = tokio::time::Instant::now();
+    let header_deadline = now + Duration::from_millis(first_frame_ms);
+    let (state, resp) = match send_headers_with_deadline(state, request, header_deadline).await {
         Ok(pair) => pair,
         Err(outcome) => return outcome,
     };
     let status = resp.status().as_u16();
     let is_sse = is_sse_response(&resp);
-    if !(200..300).contains(&status) {
-        return handle_http_error(state, status, resp).await;
-    }
-    if !is_sse {
-        return handle_non_sse_success(state, status, resp).await;
-    }
+    if !(200..300).contains(&status) { return handle_http_error(state, status, resp).await; }
+    if !is_sse { return handle_non_sse_success(state, status, resp).await; }
+    let is_resp = translator.as_ref().map_or_else(|| req.path.contains("/responses"), |t| t.is_responses_output());
     let stream = resp.bytes_stream().map(|res| res.map(|b| b.to_vec()));
-    let buf = PreCommitBuffer::new(Box::pin(stream), translator);
-    run_pre_commit_loop(state, status, deadline, buf).await
+    let buf = PreCommitBuffer::new(Box::pin(stream), translator, is_resp);
+    if commit_on_sse_headers { return commit_streaming_outcome(state, status, buf); }
+    let max_deadline = now + Duration::from_millis(pre_commit_cap_ms(first_frame_ms, req.timeout_ms.max(100)));
+    run_pre_commit_loop(state, status, first_frame_ms, max_deadline, buf).await
 }

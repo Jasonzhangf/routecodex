@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -29,7 +30,8 @@ use v4_transport::{resolve_static_credential_for_provider, ProviderWireRequest};
 
 use crate::access_log::{emit_access_log, next_req_seq, unix_ts_ms, AccessLogEntry};
 use crate::candidate_plan::{
-    classify_route, effective_residence_timeout_ms, extract_session_key, ordered_pool_names,
+    classify_route, effective_request_deadline_ms, effective_residence_timeout_ms,
+    extract_session_key, ordered_pool_names,
 };
 use crate::continuation_store::ContinuationStore;
 use crate::event_ring::EventRing;
@@ -63,6 +65,8 @@ pub struct AppState {
     pub slot_store: Arc<SlotStore>,
     pub event_ring: Arc<EventRing>,
     pub abort_map: Arc<Mutex<HashMap<SocketAddr, Arc<Notify>>>>,
+    pub active_requests: Arc<AtomicUsize>,
+    pub drain_notify: Arc<Notify>,
     pub generation: u64,
     pub supervisor_pid: u32,
     pub config_path: Option<PathBuf>,
@@ -82,7 +86,10 @@ impl AppState {
     ) -> Self {
         Self {
             manifest, server, health_store, continuation_store, slot_store, event_ring,
-            abort_map: Arc::new(Mutex::new(HashMap::new())), generation, supervisor_pid, config_path,
+            abort_map: Arc::new(Mutex::new(HashMap::new())),
+            active_requests: Arc::new(AtomicUsize::new(0)),
+            drain_notify: Arc::new(Notify::new()),
+            generation, supervisor_pid, config_path,
         }
     }
 }
@@ -334,18 +341,17 @@ fn init_request_context(
         }
     };
     let ordered_pools = ordered_pool_names(&classified);
+    let deadline_ms = effective_request_deadline_ms(&state.manifest, &state.server, &ordered_pools);
     let estimated_turns = v4_router::estimate_request_turns(entry_protocol.as_str(), &effective_req_body);
     let rotation_cursor = state.health_store.next_rotation_index(&classified.primary_pool);
     let ctx = RequestCtx {
-        state, req_seq, started, entry_protocol,
-        want_stream: resolve_want_stream(force_stream, &req_body),
+        state, req_seq, started, entry_protocol, want_stream: resolve_want_stream(force_stream, &req_body),
         requested_model: resolve_requested_model(model_hint, &req_body),
         session_key: extract_session_key(header_session_id.as_deref(), &req_body),
         project, color_key, default_timeout_ms,
-        request_deadline: tokio::time::Instant::now() + Duration::from_millis(default_timeout_ms),
+        request_deadline: tokio::time::Instant::now() + Duration::from_millis(deadline_ms),
         primary_pool: classified.primary_pool, requires_vision: classified.requires_vision,
-        ordered_pools, estimated_turns, now_ms: unix_ts_ms(), rotation_cursor,
-        effective_req_body, history_items,
+        ordered_pools, estimated_turns, now_ms: unix_ts_ms(), rotation_cursor, effective_req_body, history_items,
     };
     Ok((ctx, exec_state))
 }
