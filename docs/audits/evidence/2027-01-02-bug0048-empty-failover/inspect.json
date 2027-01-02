@@ -1,0 +1,43 @@
+{
+  "chip_count": 17,
+  "chips": [
+    "routecodex.v4.l0.fsm_transition",
+    "routecodex.v4.l0.decide_flag_pla",
+    "routecodex.v4.ontology.verify",
+    "routecodex.v4.config.publish",
+    "routecodex.v4.config.auth_adjudicate",
+    "routecodex.v4.router.select_target",
+    "routecodex.v4.error.adjudicate",
+    "routecodex.v4.protocol.settle_response",
+    "routecodex.v4.protocol.project_request",
+    "routecodex.v4.protocol.harvest_tools",
+    "routecodex.v4.compat.apply",
+    "routecodex.v4.lifecycle.step",
+    "routecodex.v4.config.synthesize_default_pool",
+    "routecodex.v4.router.classify_route",
+    "routecodex.v4.protocol.continuation_bind",
+    "routecodex.v4.router.concurrency_admit",
+    "routecodex.v4.router.turn_window_filter"
+  ],
+  "object_count": 10,
+  "objects": [
+    "ConfigManifest",
+    "ServerSupervisor",
+    "HandoffLease",
+    "WsSession",
+    "ProviderHealth",
+    "ActiveKeySlot",
+    "RequestExecution",
+    "ProviderAttempt",
+    "ResponseDelivery",
+    "ErrorSettlement"
+  ],
+  "provider_health": [
+    {
+      "provider": "second",
+      "state": "Healthy"
+    }
+  ],
+  "relation_count": 13,
+  "status": "ok"
+}
