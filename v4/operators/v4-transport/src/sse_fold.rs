@@ -1,86 +1,127 @@
-//! Upstream SSE frame folders for all 4 wire protocols into canonical OpenAI Chat completion JSON.
-//!
-//! Allowlisted in `tools/v4-ast-gate/shell-allowlist.json`.
+// @chip:circuit-pure
+//! Upstream SSE frame parser, protocol dispatcher, and Chat chunk folder
+//! into canonical OpenAI Chat completion JSON.
 
+use crate::sse_fold_events::{fold_anthropic_event, fold_gemini_chunk, fold_responses_event};
+use pipeline_runtime::operators::{cmp, logic, lut, mux};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
+pub(crate) const ANTHROPIC_EVENTS: &[&str] = &[
+    "message_start",
+    "content_block_start",
+    "content_block_delta",
+    "content_block_stop",
+    "message_delta",
+    "message_stop",
+];
+
+type EventFolder = fn(&mut FoldState, Option<&str>, &Value);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FoldProtocol {
+    Responses,
+    Anthropic,
+    Gemini,
+    Chat,
+}
+
+const PROTOCOL_FOLDERS: &[(FoldProtocol, EventFolder)] = &[
+    (FoldProtocol::Responses, fold_responses_event),
+    (FoldProtocol::Anthropic, fold_anthropic_event),
+    (FoldProtocol::Gemini, fold_gemini_chunk),
+    (FoldProtocol::Chat, fold_chat_chunk),
+];
+
 #[derive(Debug, Default)]
-struct FoldState {
-    id: Option<String>,
-    created: Option<Value>,
-    model: Option<String>,
-    role: String,
-    content: String,
-    reasoning: String,
-    refusal: String,
-    finish_reason: Option<String>,
-    usage: Option<Value>,
-    tool_calls: BTreeMap<usize, Map<String, Value>>,
-    custom_tool_inputs: BTreeMap<usize, String>,
-    block_to_tool_idx: BTreeMap<usize, usize>,
-    item_id_to_tool_idx: BTreeMap<String, usize>,
+pub(crate) struct FoldState {
+    pub(crate) id: Option<String>,
+    pub(crate) created: Option<Value>,
+    pub(crate) model: Option<String>,
+    pub(crate) role: String,
+    pub(crate) content: String,
+    pub(crate) reasoning: String,
+    pub(crate) refusal: String,
+    pub(crate) finish_reason: Option<String>,
+    pub(crate) usage: Option<Value>,
+    pub(crate) tool_calls: BTreeMap<usize, Map<String, Value>>,
+    pub(crate) custom_tool_inputs: BTreeMap<usize, String>,
+    pub(crate) block_to_tool_idx: BTreeMap<usize, usize>,
+    pub(crate) item_id_to_tool_idx: BTreeMap<String, usize>,
 }
 
 impl FoldState {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             role: "assistant".to_owned(),
             ..Self::default()
         }
     }
 
-    fn set_meta(&mut self, chunk: &Value) {
-        if self.id.is_none() {
-            self.id = chunk.get("id").and_then(Value::as_str).map(str::to_owned);
-        }
-        if self.created.is_none() {
-            self.created = chunk.get("created").cloned();
-        }
-        if self.model.is_none() {
-            self.model = chunk.get("model").and_then(Value::as_str).map(str::to_owned);
-        }
-        if let Some(u) = chunk.get("usage").filter(|v| !v.is_null()) {
-            self.usage = Some(u.clone());
-        }
+    pub(crate) fn set_meta(&mut self, chunk: &Value) {
+        self.id = self
+            .id
+            .take()
+            .or_else(|| chunk.get("id").and_then(Value::as_str).map(str::to_owned));
+        self.created = self.created.take().or_else(|| chunk.get("created").cloned());
+        self.model = self
+            .model
+            .take()
+            .or_else(|| chunk.get("model").and_then(Value::as_str).map(str::to_owned));
+        chunk
+            .get("usage")
+            .filter(|v| logic::not(v.is_null()))
+            .into_iter()
+            .for_each(|u| {
+                self.usage = Some(u.clone());
+            });
     }
 
-    fn ensure_tool(&mut self, idx: usize) -> &mut Map<String, Value> {
+    pub(crate) fn ensure_tool(&mut self, idx: usize) -> &mut Map<String, Value> {
         self.tool_calls.entry(idx).or_insert_with(Map::new)
     }
 
-    fn append_tool_args(&mut self, idx: usize, piece: &str) {
-        let entry = self.ensure_tool(idx);
-        let func_entry = entry
+    pub(crate) fn append_tool_args(&mut self, idx: usize, piece: &str) {
+        let func_entry = self
+            .ensure_tool(idx)
             .entry("function".to_owned())
             .or_insert_with(|| Value::Object(Map::new()));
-        if let Some(func_obj) = func_entry.as_object_mut() {
+        func_entry.as_object_mut().into_iter().for_each(|func_obj| {
             let prev = func_obj
                 .get("arguments")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned();
-            func_obj.insert("arguments".to_owned(), json!(format!("{prev}{piece}")));
-        }
+            let _prev = func_obj.insert("arguments".to_owned(), json!(format!("{prev}{piece}")));
+            drop(_prev);
+        });
     }
 
-    fn set_tool_meta(&mut self, idx: usize, id: Option<&str>, name: Option<&str>) {
+    pub(crate) fn set_tool_meta(&mut self, idx: usize, id: Option<&str>, name: Option<&str>) {
         let entry = self.ensure_tool(idx);
-        if let Some(id_str) = id.filter(|s| !s.is_empty()) {
-            entry.insert("id".to_owned(), json!(id_str));
-        }
-        entry.entry("type".to_owned()).or_insert_with(|| json!("function"));
-        if let Some(name_str) = name.filter(|s| !s.is_empty()) {
-            let func_entry = entry
-                .entry("function".to_owned())
-                .or_insert_with(|| Value::Object(Map::new()));
-            if let Some(func_obj) = func_entry.as_object_mut() {
-                func_obj.insert("name".to_owned(), json!(name_str));
-            }
-        }
+        id.filter(|s| logic::not(s.is_empty()))
+            .into_iter()
+            .for_each(|id_str| {
+                let prev = entry.insert("id".to_owned(), json!(id_str));
+                drop(prev);
+            });
+        entry
+            .entry("type".to_owned())
+            .or_insert_with(|| json!("function"));
+        name.filter(|s| logic::not(s.is_empty()))
+            .into_iter()
+            .for_each(|name_str| {
+                let func_entry = entry
+                    .entry("function".to_owned())
+                    .or_insert_with(|| Value::Object(Map::new()));
+                func_entry.as_object_mut().into_iter().for_each(|func_obj| {
+                    let prev = func_obj.insert("name".to_owned(), json!(name_str));
+                    drop(prev);
+                });
+            });
     }
 
-    fn append_custom_tool_input(&mut self, idx: usize, piece: &str) {
+    pub(crate) fn append_custom_tool_input(&mut self, idx: usize, piece: &str) {
         self.ensure_tool(idx);
         self.custom_tool_inputs
             .entry(idx)
@@ -88,17 +129,19 @@ impl FoldState {
             .push_str(piece);
     }
 
-    fn set_custom_tool_input(&mut self, idx: usize, input: &str, overwrite: bool) {
+    pub(crate) fn set_custom_tool_input(&mut self, idx: usize, input: &str, overwrite: bool) {
         self.ensure_tool(idx);
         let slot = self.custom_tool_inputs.entry(idx).or_default();
-        if overwrite || slot.is_empty() {
+        let should_write = logic::or(overwrite, slot.is_empty());
+        mux::gate_opt(should_write, ()).into_iter().for_each(|()| {
             slot.clear();
             slot.push_str(input);
-        }
+        });
     }
 
-    fn into_completion(mut self, default_id: &str) -> Value {
-        for (idx, input) in self.custom_tool_inputs {
+    fn apply_custom_tool_inputs(&mut self) {
+        let inputs = std::mem::take(&mut self.custom_tool_inputs);
+        inputs.into_iter().for_each(|(idx, input)| {
             let entry = self.tool_calls.entry(idx).or_insert_with(Map::new);
             entry
                 .entry("type".to_owned())
@@ -106,418 +149,204 @@ impl FoldState {
             let func_entry = entry
                 .entry("function".to_owned())
                 .or_insert_with(|| Value::Object(Map::new()));
-            if let Some(func_obj) = func_entry.as_object_mut() {
-                func_obj.insert(
-                    "arguments".to_owned(),
-                    json!(json!({ "input": input }).to_string()),
-                );
-            }
-        }
+            func_entry.as_object_mut().into_iter().for_each(|func_obj| {
+                let args = json!(json!({ "input": input }).to_string());
+                let prev = func_obj.insert("arguments".to_owned(), args);
+                drop(prev);
+            });
+        });
+    }
+
+    fn build_message_map(&mut self) -> (Map<String, Value>, bool) {
+        self.apply_custom_tool_inputs();
         let mut message = Map::new();
-        message.insert("role".to_owned(), json!(self.role));
-        let content_val = if !self.content.is_empty() {
-            json!(self.content)
-        } else {
-            Value::Null
-        };
-        message.insert("content".to_owned(), content_val);
-        if !self.reasoning.is_empty() {
-            message.insert("reasoning_content".to_owned(), json!(self.reasoning));
-        }
-        if !self.refusal.is_empty() {
-            message.insert("refusal".to_owned(), json!(self.refusal));
-        }
-        let has_tools = !self.tool_calls.is_empty();
-        if has_tools {
-            let calls: Vec<Value> = self.tool_calls.into_values().map(Value::Object).collect();
-            message.insert("tool_calls".to_owned(), Value::Array(calls));
-        }
-        let finish = self
-            .finish_reason
-            .unwrap_or_else(|| if has_tools { "tool_calls" } else { "stop" }.to_owned());
+        drop(message.insert("role".to_owned(), json!(std::mem::take(&mut self.role))));
+        let content = std::mem::take(&mut self.content);
+        let content_val = mux::mux2_owned(logic::not(content.is_empty()), json!(content), Value::Null);
+        drop(message.insert("content".to_owned(), content_val));
+        let reasoning = std::mem::take(&mut self.reasoning);
+        mux::gate_opt(logic::not(reasoning.is_empty()), reasoning)
+            .into_iter()
+            .for_each(|r| drop(message.insert("reasoning_content".to_owned(), json!(r))));
+        let refusal = std::mem::take(&mut self.refusal);
+        mux::gate_opt(logic::not(refusal.is_empty()), refusal)
+            .into_iter()
+            .for_each(|r| drop(message.insert("refusal".to_owned(), json!(r))));
+        let tool_calls = std::mem::take(&mut self.tool_calls);
+        let has_tools = logic::not(tool_calls.is_empty());
+        mux::gate_opt(has_tools, tool_calls)
+            .into_iter()
+            .for_each(|calls_map| {
+                let calls: Vec<Value> = calls_map.into_values().map(Value::Object).collect();
+                drop(message.insert("tool_calls".to_owned(), Value::Array(calls)));
+            });
+        (message, has_tools)
+    }
+
+    pub(crate) fn into_completion(mut self, default_id: &str) -> Value {
+        let (message, has_tools) = self.build_message_map();
+        let default_finish = mux::mux2(has_tools, "tool_calls", "stop");
+        let finish = self.finish_reason.unwrap_or_else(|| default_finish.to_owned());
         let mut root = json!({
             "id": self.id.unwrap_or_else(|| default_id.to_owned()),
             "object": "chat.completion",
             "created": self.created.unwrap_or_else(|| json!(0)),
             "model": self.model.unwrap_or_default(),
-            "choices": [{
-                "index": 0,
-                "message": Value::Object(message),
-                "finish_reason": finish,
-            }]
+            "choices": [{ "index": 0, "message": Value::Object(message), "finish_reason": finish }]
         });
-        if let (Some(u), Some(obj)) = (self.usage, root.as_object_mut()) {
-            obj.insert("usage".to_owned(), u);
-        }
+        self.usage
+            .zip(root.as_object_mut())
+            .into_iter()
+            .for_each(|(u, obj)| drop(obj.insert("usage".to_owned(), u)));
         root
     }
 }
 
-pub(crate) fn parse_sse_events(raw_sse: &str) -> Result<Vec<(Option<String>, Value)>, String> {
-    let mut events = Vec::new();
-    let mut current_event: Option<String> = None;
-    for line in raw_sse.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            current_event = None;
-            continue;
-        }
-        if let Some(ev) = trimmed.strip_prefix("event:") {
-            let name = ev.trim();
-            if !name.is_empty() {
-                current_event = Some(name.to_owned());
-            }
-            continue;
-        }
-        let Some(data) = trimmed.strip_prefix("data:") else {
-            continue;
-        };
-        let payload = data.trim();
-        if payload.is_empty() {
-            continue;
-        }
-        if payload == "[DONE]" {
-            break;
-        }
-        let chunk: Value =
-            serde_json::from_str(payload).map_err(|err| format!("SSE_CHUNK_JSON_INVALID: {err}"))?;
-        events.push((current_event.clone(), chunk));
-    }
-    Ok(events)
-}
-
-fn fold_chat_chunk(state: &mut FoldState, chunk: &Value) {
+fn fold_chat_chunk(state: &mut FoldState, _event_name: Option<&str>, chunk: &Value) {
     state.set_meta(chunk);
-    let Some(choice) = chunk
+    chunk
         .get("choices")
         .and_then(Value::as_array)
         .and_then(|arr| arr.first())
-    else {
-        return;
-    };
-    if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
-        state.finish_reason = Some(reason.to_owned());
-    }
-    let Some(delta) = choice.get("delta").and_then(Value::as_object) else {
-        return;
-    };
-    if let Some(r) = delta.get("role").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-        state.role = r.to_owned();
-    }
-    if let Some(piece) = delta.get("content").and_then(Value::as_str) {
-        state.content.push_str(piece);
-    }
-    if let Some(rc) = delta
+        .into_iter()
+        .for_each(|choice| {
+            choice
+                .get("finish_reason")
+                .and_then(Value::as_str)
+                .into_iter()
+                .for_each(|reason| state.finish_reason = Some(reason.to_owned()));
+            choice
+                .get("delta")
+                .and_then(Value::as_object)
+                .into_iter()
+                .for_each(|delta| fold_chat_delta(state, delta));
+        });
+}
+
+fn fold_chat_delta(state: &mut FoldState, delta: &Map<String, Value>) {
+    delta
+        .get("role")
+        .and_then(Value::as_str)
+        .filter(|s| logic::not(s.is_empty()))
+        .into_iter()
+        .for_each(|r| state.role = r.to_owned());
+    delta
+        .get("content")
+        .and_then(Value::as_str)
+        .into_iter()
+        .for_each(|piece| state.content.push_str(piece));
+    delta
         .get("reasoning_content")
         .or_else(|| delta.get("reasoning"))
         .and_then(Value::as_str)
-    {
-        state.reasoning.push_str(rc);
-    }
-    if let Some(refusal) = delta.get("refusal").and_then(Value::as_str) {
-        state.refusal.push_str(refusal);
-    }
-    if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
-        for item in calls {
-            let Some(obj) = item.as_object() else { continue };
-            let idx = obj
-                .get("index")
-                .and_then(Value::as_u64)
-                .map(|n| n as usize)
-                .unwrap_or(state.tool_calls.len());
-            let func = obj.get("function").and_then(Value::as_object);
-            state.set_tool_meta(
-                idx,
-                obj.get("id").and_then(Value::as_str),
-                func.and_then(|f| f.get("name")).and_then(Value::as_str),
-            );
-            if let Some(args) = func.and_then(|f| f.get("arguments")).and_then(Value::as_str) {
-                state.append_tool_args(idx, args);
-            }
-        }
-    }
+        .into_iter()
+        .for_each(|rc| state.reasoning.push_str(rc));
+    delta
+        .get("refusal")
+        .and_then(Value::as_str)
+        .into_iter()
+        .for_each(|refusal| state.refusal.push_str(refusal));
+    delta
+        .get("tool_calls")
+        .and_then(Value::as_array)
+        .into_iter()
+        .for_each(|calls| {
+            calls
+                .iter()
+                .filter_map(Value::as_object)
+                .for_each(|obj| fold_chat_tool_call(state, obj));
+        });
 }
 
-fn register_responses_tool_item(state: &mut FoldState, item: &Value) -> usize {
-    let item_key = item.get("id").and_then(Value::as_str).map(str::to_owned);
-    let idx = item_key
-        .as_ref()
-        .and_then(|k| state.item_id_to_tool_idx.get(k).copied())
+fn fold_chat_tool_call(state: &mut FoldState, obj: &Map<String, Value>) {
+    let idx = obj
+        .get("index")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
         .unwrap_or(state.tool_calls.len());
-    if let Some(k) = item_key {
-        state.item_id_to_tool_idx.insert(k, idx);
-    }
-    let call_id = item
-        .get("call_id")
-        .or_else(|| item.get("id"))
-        .and_then(Value::as_str);
-    state.set_tool_meta(idx, call_id, item.get("name").and_then(Value::as_str));
-    idx
-}
-
-fn resolve_responses_tool_idx(state: &FoldState, chunk: &Value) -> usize {
-    chunk
-        .get("item_id")
+    let func = obj.get("function").and_then(Value::as_object);
+    state.set_tool_meta(
+        idx,
+        obj.get("id").and_then(Value::as_str),
+        func.and_then(|f| f.get("name")).and_then(Value::as_str),
+    );
+    func.and_then(|f| f.get("arguments"))
         .and_then(Value::as_str)
-        .and_then(|k| state.item_id_to_tool_idx.get(k).copied())
-        .or_else(|| {
-            chunk
-                .get("output_index")
-                .and_then(Value::as_u64)
-                .map(|n| n as usize)
-        })
-        .unwrap_or_else(|| state.tool_calls.len().saturating_sub(1))
+        .into_iter()
+        .for_each(|args| state.append_tool_args(idx, args));
 }
 
-fn upsert_responses_item(state: &mut FoldState, item: &Value, overwrite_args: bool) {
-    let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
-    if kind == "function_call" {
-        let idx = register_responses_tool_item(state, item);
-        if let Some(args) = item.get("arguments").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            let entry = state.ensure_tool(idx);
-            let func_entry = entry
-                .entry("function".to_owned())
-                .or_insert_with(|| Value::Object(Map::new()));
-            if let Some(func_obj) = func_entry.as_object_mut() {
-                let existing = func_obj.get("arguments").and_then(Value::as_str).unwrap_or("");
-                if overwrite_args || existing.is_empty() {
-                    func_obj.insert("arguments".to_owned(), json!(args));
-                }
-            }
-        }
-    } else if kind == "custom_tool_call" {
-        let idx = register_responses_tool_item(state, item);
-        if let Some(input) = item.get("input").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            state.set_custom_tool_input(idx, input, overwrite_args);
-        }
-    } else if overwrite_args && kind == "message" && state.content.is_empty() {
-        if let Some(parts) = item.get("content").and_then(Value::as_array) {
-            for p in parts {
-                if let Some(t) = p.get("text").and_then(Value::as_str) {
-                    state.content.push_str(t);
-                }
-            }
-        }
-    }
+struct ParseAcc {
+    events: Vec<(Option<String>, Value)>,
+    current_event: Option<String>,
+    done: bool,
 }
 
-fn fold_responses_event(state: &mut FoldState, event_name: Option<&str>, chunk: &Value) {
-    let ev = chunk
-        .get("type")
-        .and_then(Value::as_str)
-        .or(event_name)
-        .unwrap_or("");
-    state.set_meta(chunk);
-    if let Some(resp) = chunk.get("response") {
-        state.set_meta(resp);
-    }
-    match ev {
-        "response.output_text.delta" => {
-            if let Some(delta) = chunk.get("delta").and_then(Value::as_str) {
-                state.content.push_str(delta);
-            }
-        }
-        "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
-            if let Some(delta) = chunk.get("delta").and_then(Value::as_str) {
-                state.reasoning.push_str(delta);
-            }
-        }
-        "response.refusal.delta" => {
-            if let Some(delta) = chunk.get("delta").and_then(Value::as_str) {
-                state.refusal.push_str(delta);
-            }
-        }
-        "response.output_item.added" => {
-            if let Some(item) = chunk.get("item") {
-                upsert_responses_item(state, item, false);
-            }
-        }
-        "response.output_item.done" => {
-            if let Some(item) = chunk.get("item") {
-                upsert_responses_item(state, item, true);
-            }
-        }
-        "response.function_call_arguments.delta" => {
-            let idx = resolve_responses_tool_idx(state, chunk);
-            if let Some(delta) = chunk.get("delta").and_then(Value::as_str) {
-                state.append_tool_args(idx, delta);
-            }
-        }
-        "response.custom_tool_call_input.delta" => {
-            let idx = resolve_responses_tool_idx(state, chunk);
-            if let Some(delta) = chunk.get("delta").and_then(Value::as_str) {
-                state.append_custom_tool_input(idx, delta);
-            }
-        }
-        "response.custom_tool_call_input.done" => {
-            let idx = resolve_responses_tool_idx(state, chunk);
-            if let Some(input) = chunk.get("input").and_then(Value::as_str) {
-                state.set_custom_tool_input(idx, input, true);
-            }
-        }
-        "response.completed" | "response.incomplete" => {
-            if let Some(output) = chunk
-                .get("response")
-                .and_then(|r| r.get("output"))
-                .and_then(Value::as_array)
-            {
-                for item in output {
-                    upsert_responses_item(state, item, true);
-                }
-            }
-            if ev == "response.completed"
-                && state.finish_reason.is_none()
-                && !state.tool_calls.is_empty()
-            {
-                state.finish_reason = Some("tool_calls".to_owned());
-            }
-        }
-        _ => {}
-    }
+fn parse_sse_line(mut acc: ParseAcc, line: &str) -> Result<ParseAcc, String> {
+    let trimmed = line.trim();
+    let is_empty = trimmed.is_empty();
+    let ev_prefix = trimmed.strip_prefix("event:");
+    let data_prefix = trimmed.strip_prefix("data:");
+    let skip_all = logic::or(acc.done, is_empty);
+    acc.current_event = mux::mux2_lazy(
+        is_empty,
+        acc.current_event,
+        |_| None,
+        |curr| {
+            ev_prefix
+                .map(str::trim)
+                .filter(|n| logic::not(n.is_empty()))
+                .map(str::to_owned)
+                .or(curr)
+        },
+    );
+    mux::mux2_lazy(
+        logic::or(skip_all, cmp::is_some(&ev_prefix)),
+        Ok(acc),
+        |res| res,
+        |res| parse_sse_data_field(res?, data_prefix),
+    )
 }
 
-fn map_anthropic_stop(raw: &str) -> &'static str {
-    match raw {
-        "tool_use" => "tool_calls",
-        "max_tokens" => "length",
-        "refusal" => "content_filter",
-        _ => "stop",
-    }
+fn parse_sse_data_field(mut acc: ParseAcc, data_prefix: Option<&str>) -> Result<ParseAcc, String> {
+    let payload = data_prefix.map(str::trim).unwrap_or("");
+    let is_done = cmp::eq(payload, "[DONE]");
+    let is_skip = logic::or(payload.is_empty(), is_done);
+    acc.done = logic::or(acc.done, is_done);
+    mux::mux2_lazy(is_skip, acc, Ok, |mut state| {
+        let chunk: Value = serde_json::from_str(payload)
+            .map_err(|err| format!("SSE_CHUNK_JSON_INVALID: {err}"))?;
+        state.events.push((state.current_event.clone(), chunk));
+        Ok(state)
+    })
 }
 
-fn fold_anthropic_event(state: &mut FoldState, event_name: Option<&str>, chunk: &Value) {
-    let ev = chunk
-        .get("type")
-        .and_then(Value::as_str)
-        .or(event_name)
-        .unwrap_or("");
-    let block_idx = chunk.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-    match ev {
-        "message_start" => {
-            if let Some(msg) = chunk.get("message") {
-                state.set_meta(msg);
-                if let Some(r) = msg.get("role").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                    state.role = r.to_owned();
-                }
-            }
-        }
-        "content_block_start" => {
-            if let Some(block) = chunk.get("content_block") {
-                match block.get("type").and_then(Value::as_str).unwrap_or("") {
-                    "text" => {
-                        if let Some(t) = block.get("text").and_then(Value::as_str) {
-                            state.content.push_str(t);
-                        }
-                    }
-                    "thinking" => {
-                        if let Some(t) = block.get("thinking").and_then(Value::as_str) {
-                            state.reasoning.push_str(t);
-                        }
-                    }
-                    "tool_use" => {
-                        let tool_idx = state.tool_calls.len();
-                        state.block_to_tool_idx.insert(block_idx, tool_idx);
-                        state.set_tool_meta(
-                            tool_idx,
-                            block.get("id").and_then(Value::as_str),
-                            block.get("name").and_then(Value::as_str),
-                        );
-                    }
-                    _ => {}
-                }
-            }
-        }
-        "content_block_delta" => {
-            if let Some(delta) = chunk.get("delta") {
-                match delta.get("type").and_then(Value::as_str).unwrap_or("") {
-                    "text_delta" => {
-                        if let Some(t) = delta.get("text").and_then(Value::as_str) {
-                            state.content.push_str(t);
-                        }
-                    }
-                    "thinking_delta" => {
-                        if let Some(t) = delta.get("thinking").and_then(Value::as_str) {
-                            state.reasoning.push_str(t);
-                        }
-                    }
-                    "input_json_delta" => {
-                        if let Some(p) = delta.get("partial_json").and_then(Value::as_str) {
-                            let tool_idx = state
-                                .block_to_tool_idx
-                                .get(&block_idx)
-                                .copied()
-                                .unwrap_or(block_idx);
-                            state.append_tool_args(tool_idx, p);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        "message_delta" => {
-            if let Some(u) = chunk.get("usage").filter(|v| !v.is_null()) {
-                state.usage = Some(u.clone());
-            }
-            if let Some(stop) = chunk
-                .get("delta")
-                .and_then(|d| d.get("stop_reason"))
-                .and_then(Value::as_str)
-            {
-                state.finish_reason = Some(map_anthropic_stop(stop).to_owned());
-            }
-        }
-        _ => {}
-    }
-}
-
-fn fold_gemini_chunk(state: &mut FoldState, chunk: &Value) {
-    if state.model.is_none() {
-        state.model = chunk
-            .get("modelVersion")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-    }
-    let Some(cand) = chunk
-        .get("candidates")
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-    else {
-        return;
+pub(crate) fn parse_sse_events(raw_sse: &str) -> Result<Vec<(Option<String>, Value)>, String> {
+    let init = ParseAcc {
+        events: Vec::new(),
+        current_event: None,
+        done: false,
     };
-    if let Some(parts) = cand
-        .get("content")
-        .and_then(|c| c.get("parts"))
-        .and_then(Value::as_array)
-    {
-        for part in parts {
-            let is_thought = part.get("thought").and_then(Value::as_bool).unwrap_or(false);
-            if let Some(t) = part.get("text").and_then(Value::as_str) {
-                if is_thought {
-                    state.reasoning.push_str(t);
-                } else {
-                    state.content.push_str(t);
-                }
-            }
-            if let Some(fc) = part.get("functionCall") {
-                let idx = state.tool_calls.len();
-                let name = fc.get("name").and_then(Value::as_str);
-                let args = fc.get("args").cloned().unwrap_or_else(|| json!({})).to_string();
-                let id = format!("call_gemini_{idx}");
-                state.set_tool_meta(idx, Some(&id), name);
-                state.append_tool_args(idx, &args);
-            }
-        }
-    }
-    if let Some(reason) = cand.get("finishReason").and_then(Value::as_str) {
-        state.finish_reason = Some(
-            match reason {
-                "MAX_TOKENS" => "length",
-                "SAFETY" | "RECITATION" => "content_filter",
-                _ => "stop",
-            }
-            .to_owned(),
-        );
-    }
+    raw_sse
+        .lines()
+        .try_fold(init, parse_sse_line)
+        .map(|acc| acc.events)
+}
+
+fn classify_fold_protocol(ev_type: &str, chunk: &Value) -> FoldProtocol {
+    let is_responses = ev_type.starts_with("response.");
+    let is_anthropic =
+        lut::lookup_unique(ANTHROPIC_EVENTS, |candidate| cmp::eq(*candidate, ev_type)).is_ok();
+    let is_gemini = cmp::is_some(&chunk.get("candidates"));
+    mux::mux2(
+        is_responses,
+        FoldProtocol::Responses,
+        mux::mux2(
+            is_anthropic,
+            FoldProtocol::Anthropic,
+            mux::mux2(is_gemini, FoldProtocol::Gemini, FoldProtocol::Chat),
+        ),
+    )
 }
 
 /// Fold buffered SSE frames from OpenAI Chat, OpenAI Responses, Anthropic Messages,
@@ -526,31 +355,22 @@ pub fn fold_sse_to_completion_json(raw_sse: &str) -> Result<Value, String> {
     fold_sse_events_to_completion_json(&parse_sse_events(raw_sse)?)
 }
 
-pub(crate) fn fold_sse_events_to_completion_json(events: &[(Option<String>, Value)]) -> Result<Value, String> {
-    let mut state = FoldState::new();
-    for (ev_name, chunk) in events {
-        let ev_type = chunk
-            .get("type")
-            .and_then(Value::as_str)
-            .or(ev_name.as_deref())
-            .unwrap_or("");
-        if ev_type.starts_with("response.") {
-            fold_responses_event(&mut state, ev_name.as_deref(), chunk);
-        } else if matches!(
-            ev_type,
-            "message_start"
-                | "content_block_start"
-                | "content_block_delta"
-                | "content_block_stop"
-                | "message_delta"
-                | "message_stop"
-        ) {
-            fold_anthropic_event(&mut state, ev_name.as_deref(), chunk);
-        } else if chunk.get("candidates").is_some() {
-            fold_gemini_chunk(&mut state, chunk);
-        } else {
-            fold_chat_chunk(&mut state, chunk);
-        }
-    }
+pub(crate) fn fold_sse_events_to_completion_json(
+    events: &[(Option<String>, Value)],
+) -> Result<Value, String> {
+    let state = events
+        .iter()
+        .try_fold(FoldState::new(), |mut acc, (ev_name, chunk)| {
+            let ev_type = chunk
+                .get("type")
+                .and_then(Value::as_str)
+                .or(ev_name.as_deref())
+                .unwrap_or("");
+            let proto = classify_fold_protocol(ev_type, chunk);
+            let (_, handler) = lut::lookup_unique(PROTOCOL_FOLDERS, |(p, _)| cmp::eq(*p, proto))
+                .map_err(str::to_owned)?;
+            handler(&mut acc, ev_name.as_deref(), chunk);
+            Ok::<FoldState, String>(acc)
+        })?;
     Ok(state.into_completion("chatcmpl-v4-folded"))
 }
