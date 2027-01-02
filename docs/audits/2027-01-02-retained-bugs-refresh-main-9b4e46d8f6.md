@@ -22,7 +22,7 @@ Raw commands from this worktree:
 | `appsdk verify v4` | exit 0 | `bug0011-v4-appsdk.log` and `.rc` |
 | `bash v4/.agents/skills/verify-routecodex-v4/scripts/verify-v4.sh all` | exit 0; `status: pass`, 50 mock requests, expected abort metadata `000 rc=52` | `bug0011-public.log`, `.rc`, `bug0011-public-summary.json` |
 
-The public-entry harness used isolated HOME, scratch and loopback ports and removed its scratch/processes; the retained summary is under `docs/audits/evidence/2027-01-02-retained-refresh/`. `git diff --check` exits 0.
+The public-entry harness used isolated HOME, scratch and loopback ports and removed its scratch/processes; the retained summary is under `docs/audits/evidence/2027-01-02-retained-refresh/`. `git diff --check` exits 0 only as the empty diff of a clean worktree (no unstaged changes); it is not a range check. The explicit range form `git diff --check 9b4e46d8f6..85fc80a458` exits 2 because retained raw logs contain trailing whitespace and a blank line at EOF (`docs/audits/evidence/2027-01-02-retained-refresh/bug0011-ast.log:15`, `bug0011-public.log:7`, `bug0011-workspace.log:7,15,23,30,37,44,51,63,70,79,87,364`). The raw logs are kept unchanged; only this report states the result.
 
 ## Remaining retained-bug boundaries
 
