@@ -19,7 +19,7 @@ pub(crate) const SERVER_LOG_FILE_NAME: &str = "server.log";
 pub(crate) const ONLY_PORT_ENV: &str = "ROUTECODEX_V4_ONLY_PORT";
 pub(crate) const DEFAULT_HEALTH_TIMEOUT_MS: u64 = 15_000;
 pub(crate) const POLL_INTERVAL_MS: u64 = 50;
-pub(crate) const CHILD_STOP_TIMEOUT_MS: u64 = 5_000;
+pub(crate) const CHILD_STOP_TIMEOUT_MS: u64 = 10_000;
 pub(crate) const LOG_TAIL_LINES: usize = 20;
 
 const STATE_LABELS: &[(ServerSupervisorState, &str)] = &[

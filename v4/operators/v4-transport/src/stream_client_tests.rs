@@ -456,4 +456,106 @@ mod tests {
             other => panic!("expected StreamingSuccess, got {other:?}"),
         }
     }
+
+    #[tokio::test]
+    async fn active_reasoning_deltas_extend_pre_commit_deadline_until_deliverable() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                let _ = sock.write_all(headers.as_bytes()).await;
+                for _ in 0..3 {
+                    let chunk = "event: response.reasoning_summary_text.delta\ndata: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"thinking\"}\n\n";
+                    let framed = format!("{:x}\r\n{chunk}\r\n", chunk.len());
+                    let _ = sock.write_all(framed.as_bytes()).await;
+                    let _ = sock.flush().await;
+                    tokio::time::sleep(std::time::Duration::from_millis(90)).await;
+                }
+                let final_chunk = "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"READY\"}\n\n";
+                let framed = format!("{:x}\r\n{final_chunk}\r\n0\r\n\r\n", final_chunk.len());
+                let _ = sock.write_all(framed.as_bytes()).await;
+                let _ = sock.flush().await;
+            }
+        });
+
+        let auth = mint_test_dispatch_auth("reasoning_extend", "att-4");
+        let req = ProviderWireRequest {
+            base_url: format!("http://{addr}"),
+            path: "/v1/responses".to_owned(),
+            api_key: String::new(),
+            auth_scheme: UpstreamAuthScheme::Bearer,
+            body: serde_json::json!({ "model": "m", "stream": true }),
+            timeout_ms: 2000,
+            sse_first_frame_timeout_ms: 180,
+            headers: Vec::new(),
+        };
+        match execute_streaming_attempt(auth, req).await {
+            ProviderAttemptOutcome::StreamingSuccess { initial_chunks, mut rx, .. } => {
+                let mut collected = String::new();
+                for c in initial_chunks { collected.push_str(&String::from_utf8_lossy(&c)); }
+                while let Some(item) = rx.recv().await {
+                    collected.push_str(&String::from_utf8_lossy(&item.expect("no io error")));
+                }
+                assert!(collected.contains("READY"), "{collected}");
+            }
+            other => panic!("expected StreamingSuccess after reasoning progress, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn post_commit_stream_read_error_emits_protocol_error_frame() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        for (path, expected_event) in [
+            ("/v1/responses", "event: response.failed"),
+            ("/v1/chat/completions", "event: error"),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            tokio::spawn(async move {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    let mut buf = [0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                    let _ = sock.write_all(headers.as_bytes()).await;
+                    let chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n";
+                    let framed = format!("{:x}\r\n{chunk}\r\n40\r\ndata: {{\"broken\":", chunk.len());
+                    let _ = sock.write_all(framed.as_bytes()).await;
+                    let _ = sock.flush().await;
+                }
+            });
+            let auth = mint_test_dispatch_auth("mid_drop", "att-5");
+            let req = ProviderWireRequest {
+                base_url: format!("http://{addr}"),
+                path: path.to_owned(),
+                api_key: String::new(),
+                auth_scheme: UpstreamAuthScheme::Bearer,
+                body: serde_json::json!({ "model": "m", "stream": true }),
+                timeout_ms: 2000,
+                sse_first_frame_timeout_ms: 1000,
+                headers: Vec::new(),
+            };
+            match execute_streaming_attempt(auth, req).await {
+                ProviderAttemptOutcome::StreamingSuccess { initial_chunks, mut rx, .. } => {
+                    let mut all = String::new();
+                    for c in initial_chunks { all.push_str(&String::from_utf8_lossy(&c)); }
+                    while let Some(item) = rx.recv().await {
+                        let bytes = item.expect("mid-stream error must convert to SSE error frame");
+                        all.push_str(&String::from_utf8_lossy(&bytes));
+                    }
+                    assert!(all.contains(expected_event), "path={path} body={all}");
+                    assert!(all.contains("upstream_stream_interrupted"), "path={path} body={all}");
+                    assert!(!all.contains("response.completed"), "path={path} body={all}");
+                }
+                other => panic!("expected StreamingSuccess, got {other:?}"),
+            }
+        }
+    }
 }

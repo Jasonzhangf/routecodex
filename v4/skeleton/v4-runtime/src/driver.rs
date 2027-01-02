@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -63,6 +64,8 @@ pub struct AppState {
     pub slot_store: Arc<SlotStore>,
     pub event_ring: Arc<EventRing>,
     pub abort_map: Arc<Mutex<HashMap<SocketAddr, Arc<Notify>>>>,
+    pub active_requests: Arc<AtomicUsize>,
+    pub drain_notify: Arc<Notify>,
     pub generation: u64,
     pub supervisor_pid: u32,
     pub config_path: Option<PathBuf>,
@@ -82,7 +85,10 @@ impl AppState {
     ) -> Self {
         Self {
             manifest, server, health_store, continuation_store, slot_store, event_ring,
-            abort_map: Arc::new(Mutex::new(HashMap::new())), generation, supervisor_pid, config_path,
+            abort_map: Arc::new(Mutex::new(HashMap::new())),
+            active_requests: Arc::new(AtomicUsize::new(0)),
+            drain_notify: Arc::new(Notify::new()),
+            generation, supervisor_pid, config_path,
         }
     }
 }

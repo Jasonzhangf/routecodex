@@ -225,44 +225,164 @@ fn is_deliverable_chat_delta(delta: &Value) -> bool {
     logic::or3(text_ok, tool_calls_ok, fn_call_ok)
 }
 
-fn is_deliverable_chat_chunk(chunk: &Value) -> bool {
+fn chat_delta_matches(chunk: &Value, pred: fn(&Value) -> bool) -> bool {
     chunk
         .get("choices")
         .and_then(Value::as_array)
         .is_some_and(|choices| {
-            choices.iter().fold(false, |acc, choice| {
-                logic::or(acc, choice.get("delta").is_some_and(is_deliverable_chat_delta))
-            })
+            choices
+                .iter()
+                .fold(false, |acc, choice| logic::or(acc, choice.get("delta").is_some_and(pred)))
         })
+}
+
+fn is_deliverable_chat_chunk(chunk: &Value) -> bool {
+    chat_delta_matches(chunk, is_deliverable_chat_delta)
+}
+
+fn dispatch_sse_protocol(
+    event_name: Option<&str>,
+    chunk: &Value,
+    on_responses: fn(&str, &Value) -> bool,
+    on_anthropic: fn(&str, &Value) -> bool,
+    on_gemini: fn(&Value) -> bool,
+    on_chat: fn(&Value) -> bool,
+) -> bool {
+    let ev = chunk.get("type").and_then(Value::as_str).or(event_name).unwrap_or("");
+    let is_ant = lut::lookup_unique(ANTHROPIC_EVENTS, |c| cmp::eq(*c, ev)).is_ok();
+    mux::mux2(
+        ev.starts_with("response."),
+        on_responses(ev, chunk),
+        mux::mux2(
+            is_ant,
+            on_anthropic(ev, chunk),
+            mux::mux2(cmp::is_some(&chunk.get("candidates")), on_gemini(chunk), on_chat(chunk)),
+        ),
+    )
 }
 
 /// Return true if a parsed SSE JSON event carries deliverable assistant output.
 pub fn is_deliverable_sse_chunk(event_name: Option<&str>, chunk: &Value) -> bool {
-    let ev = chunk
-        .get("type")
-        .and_then(Value::as_str)
-        .or(event_name)
-        .unwrap_or("");
-    let is_ant = lut::lookup_unique(ANTHROPIC_EVENTS, |c| cmp::eq(*c, ev)).is_ok();
-    mux::mux2(
-        ev.starts_with("response."),
-        is_deliverable_responses_event(ev, chunk),
-        mux::mux2(
-            is_ant,
-            is_deliverable_anthropic_event(ev, chunk),
-            mux::mux2(
-                cmp::is_some(&chunk.get("candidates")),
-                is_deliverable_gemini_chunk(chunk),
-                is_deliverable_chat_chunk(chunk),
-            ),
-        ),
+    dispatch_sse_protocol(
+        event_name,
+        chunk,
+        is_deliverable_responses_event,
+        is_deliverable_anthropic_event,
+        is_deliverable_gemini_chunk,
+        is_deliverable_chat_chunk,
     )
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct SsePreCommitScan {
     pub(crate) deliverable: bool,
+    pub(crate) active_progress: bool,
     pub(crate) terminal_error: Option<String>,
+}
+
+const MAX_POST_COMMIT_ERROR_CHARS: usize = 200;
+
+fn is_active_responses_event(ev: &str, _chunk: &Value) -> bool {
+    logic::or4(
+        cmp::eq(ev, "response.reasoning_summary_text.delta"),
+        cmp::eq(ev, "response.reasoning_text.delta"),
+        cmp::eq(ev, "response.reasoning_summary_part.added"),
+        cmp::eq(ev, "response.output_item.added"),
+    )
+}
+
+fn is_active_anthropic_event(ev: &str, chunk: &Value) -> bool {
+    let delta_think = logic::and(cmp::eq(ev, "content_block_delta"), chunk.get("delta").is_some_and(|d| {
+        logic::and(cmp::eq(d.get("type").and_then(Value::as_str).unwrap_or(""), "thinking_delta"), has_non_empty_str(d, "thinking"))
+    }));
+    let start_think = logic::and(cmp::eq(ev, "content_block_start"), chunk.get("content_block").is_some_and(|b| {
+        cmp::eq(b.get("type").and_then(Value::as_str).unwrap_or(""), "thinking")
+    }));
+    logic::or(delta_think, start_think)
+}
+
+fn is_active_gemini_chunk(chunk: &Value) -> bool {
+    chunk.get("candidates").and_then(Value::as_array).is_some_and(|cands| {
+        cands.iter().fold(false, |acc, cand| {
+            let ok = cand.get("content").and_then(|c| c.get("parts")).and_then(Value::as_array).is_some_and(|parts| {
+                parts.iter().fold(false, |pa, p| {
+                    logic::or(pa, logic::and(p.get("thought").and_then(Value::as_bool).unwrap_or(false), has_non_empty_str(p, "text")))
+                })
+            });
+            logic::or(acc, ok)
+        })
+    })
+}
+
+fn has_reasoning_delta(d: &Value) -> bool {
+    logic::or(has_non_empty_str(d, "reasoning_content"), has_non_empty_str(d, "reasoning"))
+}
+
+fn is_active_chat_chunk(chunk: &Value) -> bool {
+    chat_delta_matches(chunk, has_reasoning_delta)
+}
+
+/// Return true if a parsed SSE JSON event signals active upstream progress
+/// (reasoning/thinking/output-item start) even before deliverable output arrives.
+pub(crate) fn is_active_progress_sse_chunk(event_name: Option<&str>, chunk: &Value) -> bool {
+    dispatch_sse_protocol(
+        event_name,
+        chunk,
+        is_active_responses_event,
+        is_active_anthropic_event,
+        is_active_gemini_chunk,
+        is_active_chat_chunk,
+    )
+}
+
+/// Compute total pre-commit wall-clock cap for active reasoning streams.
+pub(crate) fn pre_commit_cap_ms(first_frame_ms: u64, total_ms: u64) -> u64 {
+    total_ms.min(first_frame_ms.saturating_mul(2)).max(first_frame_ms)
+}
+
+fn scrub_stream_error_message(raw: &str) -> String {
+    let lowered = raw.to_ascii_lowercase();
+    let has_secret = logic::or(lowered.contains("sk-"), lowered.contains("bearer "));
+    mux::mux2_lazy(
+        has_secret,
+        raw,
+        |_| "upstream response stream interrupted".to_owned(),
+        |src| {
+            src.split(|ch: char| logic::or(ch.is_control(), ch.is_whitespace()))
+                .filter(|tok| logic::not(tok.is_empty()))
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(MAX_POST_COMMIT_ERROR_CHARS)
+                .collect()
+        },
+    )
+}
+
+/// Build a protocol-aligned terminal SSE error frame to close a committed stream cleanly.
+pub(crate) fn format_post_commit_sse_error_frame(is_responses: bool, raw_err: &str) -> Vec<u8> {
+    let message = scrub_stream_error_message(raw_err);
+    let err_obj = serde_json::json!({
+        "type": "server_error",
+        "code": "upstream_stream_interrupted",
+        "message": message,
+    });
+    let frame = mux::mux2_lazy(
+        is_responses,
+        err_obj,
+        |err| {
+            let payload = serde_json::json!({
+                "type": "response.failed",
+                "response": { "status": "failed", "error": err },
+            });
+            format!("event: response.failed\ndata: {payload}\n\n")
+        },
+        |err| {
+            let payload = serde_json::json!({ "type": "error", "error": err });
+            format!("event: error\ndata: {payload}\n\n")
+        },
+    );
+    frame.into_bytes()
 }
 
 pub(crate) fn observe_sse_line_scan(
@@ -313,6 +433,7 @@ fn observe_sse_json_payload(
                 .for_each(|acc| acc.observe_value(&chunk));
             SsePreCommitScan {
                 deliverable: is_deliverable_sse_chunk(event_name, &chunk),
+                active_progress: is_active_progress_sse_chunk(event_name, &chunk),
                 terminal_error: extract_terminal_sse_error(event_name, &chunk),
             }
         })

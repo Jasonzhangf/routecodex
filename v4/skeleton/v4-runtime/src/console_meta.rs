@@ -6,6 +6,10 @@ use pipeline_runtime::operators::{logic, mux};
 use serde_json::{json, Value};
 use v4_router::ProviderHealthState;
 
+pub(crate) const SSE_KEEPALIVE_INTERVAL_MS: u64 = 15_000;
+pub(crate) const SSE_KEEPALIVE_FRAME: &[u8] = b": keep-alive\n\n";
+pub(crate) const SERVER_DRAIN_TIMEOUT_MS: u64 = 8_000;
+
 pub(super) struct ConsoleRequestMeta {
     pub session_id: Option<String>,
     pub project: Option<String>,

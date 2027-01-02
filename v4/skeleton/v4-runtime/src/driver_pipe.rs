@@ -44,6 +44,10 @@ pub(super) fn frames_to_bytes(frames: Vec<SseFrame>) -> Vec<Vec<u8>> {
 pub(super) struct ProtocolSseTranslator(pub StreamTranslator);
 
 impl SseLineTranslator for ProtocolSseTranslator {
+    fn is_responses_output(&self) -> bool {
+        cmp::eq(self.0.client_protocol(), WireProtocol::OpenAiResponses)
+    }
+
     fn translate_line(&mut self, line: &str) -> Vec<Vec<u8>> {
         frames_to_bytes(self.0.push_line(line))
     }
