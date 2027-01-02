@@ -24,16 +24,27 @@ pub struct Allowlist {
 #[derive(Debug, Clone, Deserialize)]
 pub struct AllowlistEntry {
     pub path: String,
-    #[allow(dead_code)]
     pub reason: String,
 }
 
 impl Allowlist {
     pub fn load(path: &Path) -> Result<Self, String> {
-        let raw = std::fs::read_to_string(path)
+        let raw = crate::fs_io::read_text(path)
             .map_err(|err| format!("failed to read allowlist {}: {err}", path.display()))?;
-        serde_json::from_str(&raw)
-            .map_err(|err| format!("failed to parse allowlist {}: {err}", path.display()))
+        let allowlist: Self = serde_json::from_str(&raw)
+            .map_err(|err| format!("failed to parse allowlist {}: {err}", path.display()))?;
+        if let Some(entry) = allowlist
+            .files
+            .iter()
+            .find(|entry| entry.reason.trim().is_empty())
+        {
+            return Err(format!(
+                "allowlist {} entry `{}` must declare a non-empty reason",
+                path.display(),
+                entry.path
+            ));
+        }
+        Ok(allowlist)
     }
 
     pub fn is_allowed(&self, rel_path: &str) -> bool {
@@ -91,7 +102,7 @@ where
     F: FnMut(&str, &syn::File),
 {
     for (rel, path) in collect_target_rs_files(root) {
-        let Ok(content) = std::fs::read_to_string(&path) else {
+        let Ok(content) = crate::fs_io::read_text(&path) else {
             continue;
         };
         let Ok(file) = syn::parse_file(&content) else {
@@ -101,25 +112,31 @@ where
     }
 }
 
+fn meta_has_test(meta: &syn::Meta) -> bool {
+    match meta {
+        syn::Meta::Path(path) => path.is_ident("test"),
+        syn::Meta::List(list) if list.path.is_ident("all") || list.path.is_ident("any") => {
+            match list.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            ) {
+                Ok(items) => items.iter().any(meta_has_test),
+                Err(_) => false,
+            }
+        }
+        _ => false,
+    }
+}
+
 pub fn has_cfg_test(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|attr| {
         if !attr.path().is_ident("cfg") {
             return false;
         }
-        let mut found = false;
-        let _ = attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident("test") {
-                found = true;
-            } else if meta.path.is_ident("all") || meta.path.is_ident("any") {
-                let _ = meta.parse_nested_meta(|inner| {
-                    if inner.path.is_ident("test") {
-                        found = true;
-                    }
-                    Ok(())
-                });
-            }
-            Ok(())
-        });
-        found
+        match attr.parse_args_with(
+            syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+        ) {
+            Ok(items) => items.iter().any(meta_has_test),
+            Err(_) => false,
+        }
     })
 }

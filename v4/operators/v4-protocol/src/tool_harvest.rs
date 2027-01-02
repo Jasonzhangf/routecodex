@@ -184,8 +184,7 @@ fn parse_invoke_arguments(body: &str) -> Option<String> {
 fn parse_invoke_blocks(inner: &str) -> Option<Vec<(String, String)>> {
     let mut parts = inner.split(INVOKE_OPEN);
     let lead = parts.next()?;
-    let lead_clean = mux::gate_opt(logic::not(lead.contains(INVOKE_CLOSE)), ())?;
-    let _ = lead_clean;
+    mux::gate_opt(logic::not(lead.contains(INVOKE_CLOSE)), ())?;
     let calls = parts.try_fold(Vec::new(), |mut acc, chunk| {
         let (header, rest) = chunk.split_once('>')?;
         let name = extract_name_attr(header)?;
@@ -213,8 +212,7 @@ fn parse_leaked_tool_calls(content: &str) -> Option<HarvestParseResult> {
             Some((texts, calls))
         },
     )?;
-    let valid_count = mux::gate_opt(cmp::gt(calls.len(), 0), ())?;
-    let _ = valid_count;
+    mux::gate_opt(cmp::gt(calls.len(), 0), ())?;
     let cleaned_text = kept.drain(..).collect::<Vec<String>>().join("").trim().to_owned();
     Some(HarvestParseResult { cleaned_text, calls })
 }
@@ -252,7 +250,7 @@ fn apply_harvested_to_body(mut body: Value, parsed: HarvestParseResult) -> Value
         .get_mut("choices")
         .and_then(Value::as_array_mut)
         .and_then(|c| c.first_mut());
-    let _ = maybe_msg.map(|choice| {
+    let () = maybe_msg.map_or((), |choice| {
         let existing_len = choice
             .get("message")
             .and_then(|m| m.get("tool_calls"))
@@ -279,13 +277,16 @@ fn apply_harvested_to_body(mut body: Value, parsed: HarvestParseResult) -> Value
             Value::String(parsed.cleaned_text),
             Value::Null,
         );
-        let _ = choice.get_mut("message").and_then(Value::as_object_mut).map(|msg| {
-            msg.insert("content".to_owned(), new_content);
-            msg.insert("tool_calls".to_owned(), Value::Array(tool_calls));
+        let () = choice
+            .get_mut("message")
+            .and_then(Value::as_object_mut)
+            .map_or((), |msg| {
+                msg.insert("content".to_owned(), new_content);
+                msg.insert("tool_calls".to_owned(), Value::Array(tool_calls));
+            });
+        let () = choice.as_object_mut().map_or((), |c| {
+            c.insert("finish_reason".to_owned(), json!("tool_calls"));
         });
-        let _ = choice
-            .as_object_mut()
-            .map(|c| c.insert("finish_reason".to_owned(), json!("tool_calls")));
     });
     body
 }

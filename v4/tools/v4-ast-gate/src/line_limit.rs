@@ -31,7 +31,7 @@ pub fn check_line_limits(root: &Path) -> (usize, String, Vec<Violation>) {
             continue;
         }
         let path = entry.path();
-        let Ok(bytes) = std::fs::read(path) else {
+        let Ok(bytes) = crate::fs_io::read_bytes(path) else {
             continue;
         };
         if bytes.contains(&0) {

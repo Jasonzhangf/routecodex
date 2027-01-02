@@ -8,7 +8,23 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use crate::watch_format::{format_watch_line, is_console_color_enabled};
+use crate::watch_format::{format_watch_line, resolve_console_color_policy};
+
+/// Match V3 console color policy: ON by default unless explicitly disabled.
+pub fn is_console_color_enabled(no_color_flag: bool) -> bool {
+    let routecodex_force = std::env::var("ROUTECODEX_FORCE_LOG_COLOR")
+        .ok()
+        .or_else(|| std::env::var("RCC_FORCE_LOG_COLOR").ok())
+        .unwrap_or_default();
+    let no_color_env = std::env::var("NO_COLOR").ok();
+    let force_color_env = std::env::var("FORCE_COLOR").ok();
+    resolve_console_color_policy(
+        no_color_flag,
+        &routecodex_force,
+        no_color_env.as_deref(),
+        force_color_env.as_deref(),
+    )
+}
 
 /// Expand a leading `~/` prefix using `$HOME`.
 pub fn expand_home_path(raw: &str) -> PathBuf {
@@ -72,10 +88,102 @@ pub fn read_last_lines(path: &Path, max_lines: usize) -> Result<Vec<String>, Str
 fn emit_line(line: &str, raw_json: bool, use_color: bool) {
     if raw_json {
         println!("{line}");
-    } else {
-        let formatted = format_watch_line(line, use_color);
-        if !formatted.is_empty() {
-            println!("{formatted}");
+        return;
+    }
+    let formatted = format_watch_line(line, use_color);
+    if !formatted.is_empty() {
+        println!("{formatted}");
+    }
+}
+
+fn print_initial_lines(
+    log_path: &Path,
+    lines: usize,
+    raw_json: bool,
+    use_color: bool,
+) -> Result<(), String> {
+    let initial = read_last_lines(log_path, lines)?;
+    for line in initial {
+        emit_line(&line, raw_json, use_color);
+    }
+    Ok(())
+}
+
+struct FollowState {
+    offset: u64,
+    pending: String,
+}
+
+impl FollowState {
+    fn reset(&mut self) {
+        self.offset = 0;
+        self.pending.clear();
+    }
+}
+
+fn drain_pending_lines(pending: &mut String, use_color: bool) {
+    while let Some(pos) = pending.find('\n') {
+        let line = pending.drain(..=pos).collect::<String>();
+        emit_line(line.trim_end_matches(&['\r', '\n'][..]), false, use_color);
+    }
+}
+
+fn read_appended_chunk(log_path: &Path, offset: u64) -> Option<String> {
+    let mut file = File::open(log_path).ok()?;
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut buf = String::new();
+    file.read_to_string(&mut buf).ok().map(|_| buf)
+}
+
+fn poll_log_update(
+    state: &mut FollowState,
+    log_path: &Path,
+    raw_json: bool,
+    use_color: bool,
+) -> Result<(), String> {
+    let len = match std::fs::metadata(log_path) {
+        Ok(m) => m.len(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            state.reset();
+            return Ok(());
+        }
+        Err(err) => return Err(format!("WATCH_STAT_FAILED: {err}")),
+    };
+    if len < state.offset {
+        state.reset();
+    }
+    if len == state.offset {
+        return Ok(());
+    }
+    if let Some(buf) = read_appended_chunk(log_path, state.offset) {
+        state.offset += buf.len() as u64;
+        if raw_json {
+            print!("{buf}");
+        } else {
+            state.pending.push_str(&buf);
+            drain_pending_lines(&mut state.pending, use_color);
+        }
+    }
+    Ok(())
+}
+
+async fn follow_log_loop(
+    log_path: PathBuf,
+    raw_json: bool,
+    use_color: bool,
+) -> Result<(), String> {
+    let initial_offset = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
+    let mut state = FollowState {
+        offset: initial_offset,
+        pending: String::new(),
+    };
+    let mut ticker = tokio::time::interval(Duration::from_millis(200));
+    loop {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => return Ok(()),
+            _ = ticker.tick() => {
+                poll_log_update(&mut state, &log_path, raw_json, use_color)?;
+            }
         }
     }
 }
@@ -93,21 +201,13 @@ pub fn run_watch(
     if !raw_json {
         println!("[RouteCodexV4] Watching daemon log={}", log_path.display());
     }
-    match read_last_lines(&log_path, lines) {
-        Ok(initial) => {
-            for line in initial {
-                emit_line(&line, raw_json, use_color);
-            }
-        }
-        Err(err) => {
-            eprintln!("{err}");
-            return ExitCode::from(1);
-        }
+    if let Err(err) = print_initial_lines(&log_path, lines, raw_json, use_color) {
+        eprintln!("{err}");
+        return ExitCode::from(1);
     }
     if no_wait {
         return ExitCode::SUCCESS;
     }
-
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -118,59 +218,7 @@ pub fn run_watch(
             return ExitCode::from(1);
         }
     };
-
-    let follow_res = rt.block_on(async move {
-        let mut offset = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
-        let mut pending = String::new();
-        let mut ticker = tokio::time::interval(Duration::from_millis(200));
-        loop {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {
-                    return Ok::<(), String>(());
-                }
-                _ = ticker.tick() => {
-                    let len = match std::fs::metadata(&log_path) {
-                        Ok(m) => m.len(),
-                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                            offset = 0;
-                            pending.clear();
-                            continue;
-                        }
-                        Err(err) => return Err(format!("WATCH_STAT_FAILED: {err}")),
-                    };
-                    if len < offset {
-                        offset = 0;
-                        pending.clear();
-                    }
-                    if len == offset {
-                        continue;
-                    }
-                    let mut file = match File::open(&log_path) {
-                        Ok(f) => f,
-                        Err(_) => continue,
-                    };
-                    if file.seek(SeekFrom::Start(offset)).is_err() {
-                        continue;
-                    }
-                    let mut buf = String::new();
-                    if let Ok(n) = file.read_to_string(&mut buf) {
-                        offset += n as u64;
-                        if raw_json {
-                            print!("{buf}");
-                        } else {
-                            pending.push_str(&buf);
-                            while let Some(pos) = pending.find('\n') {
-                                let line = pending.drain(..=pos).collect::<String>();
-                                emit_line(line.trim_end_matches(&['\r', '\n'][..]), false, use_color);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    });
-
-    match follow_res {
+    match rt.block_on(follow_log_loop(log_path, raw_json, use_color)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("{err}");

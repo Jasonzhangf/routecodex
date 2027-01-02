@@ -78,7 +78,63 @@ pub(crate) fn advance_attempt(
 }
 
 pub(crate) fn release_attempt(state: SealedState<ProviderAttemptState>) {
-    let _ = advance_attempt(state, ProviderAttemptEvent::Release);
+    if let Err(err) = advance_attempt(state, ProviderAttemptEvent::Release) {
+        eprintln!("v4-transport release_attempt failed: {err}");
+    }
+}
+
+fn finalize_attempt(
+    state: SealedState<ProviderAttemptState>,
+    event: ProviderAttemptEvent,
+    label: &str,
+) {
+    match advance_attempt(state, event) {
+        Ok(next) => release_attempt(next),
+        Err(err) => eprintln!("v4-transport {label} transition failed: {err}"),
+    }
+}
+
+pub(crate) fn fail_transport(
+    state: SealedState<ProviderAttemptState>,
+    message: String,
+) -> ProviderAttemptOutcome {
+    finalize_attempt(state, ProviderAttemptEvent::ReceiveTransportError, "transport-error");
+    ProviderAttemptOutcome::TransportError { message }
+}
+
+pub(crate) fn fail_http_error(
+    state: SealedState<ProviderAttemptState>,
+    status: u16,
+    body: String,
+) -> ProviderAttemptOutcome {
+    finalize_attempt(state, ProviderAttemptEvent::ReceiveHttpError, "http-error");
+    ProviderAttemptOutcome::UpstreamHttpError { status, body }
+}
+
+pub(crate) fn succeed_buffered(
+    state: SealedState<ProviderAttemptState>,
+    status: u16,
+    body: Value,
+    raw_text: String,
+    folded_from_sse: bool,
+) -> ProviderAttemptOutcome {
+    finalize_attempt(state, ProviderAttemptEvent::ReceiveSuccess, "success");
+    ProviderAttemptOutcome::BufferedSuccess {
+        status,
+        body,
+        raw_text,
+        folded_from_sse,
+    }
+}
+
+fn trim_duplicate_version_prefix<'a>(base: &str, raw_suffix: &'a str) -> &'a str {
+    if base.ends_with("/v1") && raw_suffix.starts_with("/v1/") {
+        return &raw_suffix[3..];
+    }
+    if base.ends_with("/v1beta") && raw_suffix.starts_with("/v1beta/") {
+        return &raw_suffix[7..];
+    }
+    raw_suffix
 }
 
 fn build_target_url(base_url: &str, path: &str) -> String {
@@ -88,14 +144,16 @@ fn build_target_url(base_url: &str, path: &str) -> String {
     } else {
         format!("/{path}")
     };
-    let suffix = if base.ends_with("/v1") && raw_suffix.starts_with("/v1/") {
-        &raw_suffix[3..]
-    } else if base.ends_with("/v1beta") && raw_suffix.starts_with("/v1beta/") {
-        &raw_suffix[7..]
-    } else {
-        &raw_suffix
-    };
+    let suffix = trim_duplicate_version_prefix(base, &raw_suffix);
     format!("{base}{suffix}")
+}
+
+fn is_auth_header_for_scheme(lower_name: &str, auth_scheme: UpstreamAuthScheme) -> bool {
+    match auth_scheme {
+        UpstreamAuthScheme::Bearer => lower_name == "authorization",
+        UpstreamAuthScheme::AnthropicApiKey => lower_name == "x-api-key",
+        UpstreamAuthScheme::GeminiApiKey => lower_name == "x-goog-api-key",
+    }
 }
 
 fn is_reserved_header(
@@ -103,20 +161,11 @@ fn is_reserved_header(
     has_api_key: bool,
     auth_scheme: UpstreamAuthScheme,
 ) -> bool {
-    if matches!(
+    let hop = matches!(
         lower_name,
         "content-type" | "content-length" | "host" | "transfer-encoding" | "connection"
-    ) {
-        return true;
-    }
-    if !has_api_key {
-        return false;
-    }
-    match auth_scheme {
-        UpstreamAuthScheme::Bearer => lower_name == "authorization",
-        UpstreamAuthScheme::AnthropicApiKey => lower_name == "x-api-key",
-        UpstreamAuthScheme::GeminiApiKey => lower_name == "x-goog-api-key",
-    }
+    );
+    hop || (has_api_key && is_auth_header_for_scheme(lower_name, auth_scheme))
 }
 
 /// Filter custom provider headers, skipping empty entries and reserved wire headers
@@ -133,12 +182,38 @@ pub fn filter_custom_headers(
         if trimmed_name.is_empty() || trimmed_val.is_empty() {
             continue;
         }
-        if is_reserved_header(&trimmed_name.to_ascii_lowercase(), has_api_key, auth_scheme) {
+        let lower = trimmed_name.to_ascii_lowercase();
+        if is_reserved_header(&lower, has_api_key, auth_scheme) {
             continue;
         }
         out.push((trimmed_name.to_owned(), trimmed_val.to_owned()));
     }
     out
+}
+
+fn push_scheme_auth_headers(
+    out: &mut Vec<(String, String)>,
+    api_key: &str,
+    filtered: &[(String, String)],
+    auth_scheme: UpstreamAuthScheme,
+) {
+    match auth_scheme {
+        UpstreamAuthScheme::Bearer => {
+            out.push(("authorization".to_owned(), format!("Bearer {api_key}")));
+        }
+        UpstreamAuthScheme::AnthropicApiKey => {
+            out.push(("x-api-key".to_owned(), api_key.to_owned()));
+            let has_version = filtered
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("anthropic-version"));
+            if !has_version {
+                out.push(("anthropic-version".to_owned(), "2023-06-01".to_owned()));
+            }
+        }
+        UpstreamAuthScheme::GeminiApiKey => {
+            out.push(("x-goog-api-key".to_owned(), api_key.to_owned()));
+        }
+    }
 }
 
 pub(crate) fn build_auth_header_entries(
@@ -150,30 +225,10 @@ pub(crate) fn build_auth_header_entries(
     let filtered = filter_custom_headers(custom_headers, has_api_key, auth_scheme);
     let mut out = Vec::new();
     if has_api_key {
-        match auth_scheme {
-            UpstreamAuthScheme::Bearer => {
-                out.push(("authorization".to_owned(), format!("Bearer {api_key}")));
-            }
-            UpstreamAuthScheme::AnthropicApiKey => {
-                out.push(("x-api-key".to_owned(), api_key.to_owned()));
-                let has_version = filtered
-                    .iter()
-                    .any(|(k, _)| k.eq_ignore_ascii_case("anthropic-version"));
-                if !has_version {
-                    out.push(("anthropic-version".to_owned(), "2023-06-01".to_owned()));
-                }
-            }
-            UpstreamAuthScheme::GeminiApiKey => {
-                out.push(("x-goog-api-key".to_owned(), api_key.to_owned()));
-            }
-        }
+        push_scheme_auth_headers(&mut out, api_key, &filtered, auth_scheme);
     }
     out.extend(filtered);
     out
-}
-
-fn is_sensitive_auth_header(lower_name: &str) -> bool {
-    matches!(lower_name, "authorization" | "x-api-key" | "x-goog-api-key")
 }
 
 static SHARED_HTTP_CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> =
@@ -192,12 +247,29 @@ fn shared_http_client() -> Result<&'static reqwest::Client, String> {
         .map_err(Clone::clone)
 }
 
+fn apply_single_header(
+    request: reqwest::RequestBuilder,
+    name: &str,
+    val: &str,
+) -> reqwest::RequestBuilder {
+    let (Ok(hn), Ok(mut hv)) = (HeaderName::from_bytes(name.as_bytes()), HeaderValue::from_str(val))
+    else {
+        return request;
+    };
+    if matches!(
+        name.to_ascii_lowercase().as_str(),
+        "authorization" | "x-api-key" | "x-goog-api-key"
+    ) {
+        hv.set_sensitive(true);
+    }
+    request.header(hn, hv)
+}
+
 pub(crate) fn prepare_authorized_request(
     req: &ProviderWireRequest,
 ) -> Result<reqwest::RequestBuilder, String> {
     let client = shared_http_client()?;
     let timeout = Duration::from_millis(req.timeout_ms.max(100));
-
     let url = build_target_url(&req.base_url, &req.path);
     let mut request = client
         .post(&url)
@@ -205,15 +277,7 @@ pub(crate) fn prepare_authorized_request(
         .header("content-type", "application/json")
         .json(&req.body);
     for (name, val) in build_auth_header_entries(&req.api_key, &req.headers, req.auth_scheme) {
-        if let (Ok(hn), Ok(mut hv)) = (
-            HeaderName::from_bytes(name.as_bytes()),
-            HeaderValue::from_str(&val),
-        ) {
-            if is_sensitive_auth_header(&name.to_ascii_lowercase()) {
-                hv.set_sensitive(true);
-            }
-            request = request.header(hn, hv);
-        }
+        request = apply_single_header(request, &name, &val);
     }
     Ok(request)
 }
@@ -236,109 +300,87 @@ pub(crate) async fn buffer_response_text(resp: reqwest::Response) -> Result<Stri
     String::from_utf8(bytes).map_err(|err| format!("UPSTREAM_UTF8_ERROR: {err}"))
 }
 
+pub(crate) fn build_and_prepare_attempt(
+    auth: DispatchAuth,
+    req: &ProviderWireRequest,
+) -> Result<(SealedState<ProviderAttemptState>, reqwest::RequestBuilder), ProviderAttemptOutcome> {
+    let (_provider_id, _attempt_id) = auth.consume();
+    let state = SealedState::<ProviderAttemptState>::init();
+    let state = advance_attempt(state, ProviderAttemptEvent::BuildWire)
+        .map_err(|message| ProviderAttemptOutcome::TransportError { message })?;
+    let request = match prepare_authorized_request(req) {
+        Ok(r) => r,
+        Err(msg) => return Err(fail_transport(state, msg)),
+    };
+    let state = advance_attempt(state, ProviderAttemptEvent::Send)
+        .map_err(|message| ProviderAttemptOutcome::TransportError { message })?;
+    Ok((state, request))
+}
+
+enum BufferedParseFailure {
+    SseTerminal502(String),
+    Transport(String),
+}
+
+pub(crate) fn parse_non_sse_json(raw_text: &str) -> Result<Value, String> {
+    if raw_text.trim().is_empty() {
+        return Ok(json!({}));
+    }
+    serde_json::from_str::<Value>(raw_text).map_err(|err| format!("UPSTREAM_JSON_INVALID: {err}"))
+}
+
+fn parse_sse_buffered_body(raw_text: &str) -> Result<Value, BufferedParseFailure> {
+    let events =
+        crate::sse_fold::parse_sse_events(raw_text).map_err(BufferedParseFailure::Transport)?;
+    let terminal_error = events.iter().find_map(|(event, chunk)| {
+        crate::stream_observe::extract_terminal_sse_error(event.as_deref(), chunk)
+    });
+    if let Some(body) = terminal_error {
+        return Err(BufferedParseFailure::SseTerminal502(body));
+    }
+    crate::sse_fold::fold_sse_events_to_completion_json(&events)
+        .map_err(BufferedParseFailure::Transport)
+}
+
+fn finalize_buffered_attempt(
+    state: SealedState<ProviderAttemptState>,
+    status: u16,
+    raw_text: String,
+    is_sse: bool,
+) -> ProviderAttemptOutcome {
+    let parsed = if is_sse {
+        parse_sse_buffered_body(&raw_text)
+    } else {
+        parse_non_sse_json(&raw_text).map_err(BufferedParseFailure::Transport)
+    };
+    match parsed {
+        Ok(body) => succeed_buffered(state, status, body, raw_text, is_sse),
+        Err(BufferedParseFailure::SseTerminal502(body)) => fail_http_error(state, 502, body),
+        Err(BufferedParseFailure::Transport(msg)) => fail_transport(state, msg),
+    }
+}
+
 /// Execute one upstream provider POST attempt while consuming linear `DispatchAuth`.
 pub async fn execute_attempt(
     auth: DispatchAuth,
     req: ProviderWireRequest,
 ) -> ProviderAttemptOutcome {
-    let (_provider_id, _attempt_id) = auth.consume();
-    let state = SealedState::<ProviderAttemptState>::init();
-
-    let state = match advance_attempt(state, ProviderAttemptEvent::BuildWire) {
-        Ok(next) => next,
-        Err(msg) => return ProviderAttemptOutcome::TransportError { message: msg },
+    let (state, request) = match build_and_prepare_attempt(auth, &req) {
+        Ok(pair) => pair,
+        Err(outcome) => return outcome,
     };
-
-    let request = match prepare_authorized_request(&req) {
-        Ok(r) => r,
-        Err(message) => {
-            if let Ok(s_err) = advance_attempt(state, ProviderAttemptEvent::ReceiveTransportError) {
-                release_attempt(s_err);
-            }
-            return ProviderAttemptOutcome::TransportError { message };
-        }
-    };
-
-    let state = match advance_attempt(state, ProviderAttemptEvent::Send) {
-        Ok(next) => next,
-        Err(msg) => return ProviderAttemptOutcome::TransportError { message: msg },
-    };
-
     let resp = match request.send().await {
         Ok(r) => r,
-        Err(err) => {
-            if let Ok(s_err) = advance_attempt(state, ProviderAttemptEvent::ReceiveTransportError) {
-                release_attempt(s_err);
-            }
-            return ProviderAttemptOutcome::TransportError {
-                message: format!("UPSTREAM_SEND_ERROR: {err}"),
-            };
-        }
+        Err(err) => return fail_transport(state, format!("UPSTREAM_SEND_ERROR: {err}")),
     };
-
     let status = resp.status().as_u16();
     let is_sse = is_sse_response(&resp);
-
     let raw_text = match buffer_response_text(resp).await {
         Ok(t) => t,
-        Err(message) => {
-            if let Ok(s_err) = advance_attempt(state, ProviderAttemptEvent::ReceiveTransportError) {
-                release_attempt(s_err);
-            }
-            return ProviderAttemptOutcome::TransportError { message };
-        }
+        Err(msg) => return fail_transport(state, msg),
     };
-
     if !(200..300).contains(&status) {
-        if let Ok(s_http) = advance_attempt(state, ProviderAttemptEvent::ReceiveHttpError) {
-            release_attempt(s_http);
-        }
-        return ProviderAttemptOutcome::UpstreamHttpError {
-            status,
-            body: raw_text,
-        };
+        return fail_http_error(state, status, raw_text);
     }
-
-    let parsed = if is_sse {
-        match crate::sse_fold::parse_sse_events(&raw_text) {
-            Ok(events) => {
-                let terminal_error = events.iter().find_map(|(event, chunk)| {
-                    crate::stream_client::extract_terminal_sse_error(event.as_deref(), chunk)
-                });
-                if let Some(body) = terminal_error {
-                    if let Ok(s_http) = advance_attempt(state, ProviderAttemptEvent::ReceiveHttpError) {
-                        release_attempt(s_http);
-                    }
-                    return ProviderAttemptOutcome::UpstreamHttpError { status: 502, body };
-                }
-                crate::sse_fold::fold_sse_events_to_completion_json(&events)
-            }
-            Err(message) => Err(message),
-        }
-    } else if raw_text.trim().is_empty() {
-        Ok(json!({}))
-    } else {
-        serde_json::from_str::<Value>(&raw_text)
-            .map_err(|err| format!("UPSTREAM_JSON_INVALID: {err}"))
-    };
-
-    match parsed {
-        Ok(body) => {
-            if let Ok(s_ok) = advance_attempt(state, ProviderAttemptEvent::ReceiveSuccess) {
-                release_attempt(s_ok);
-            }
-            ProviderAttemptOutcome::BufferedSuccess {
-                status,
-                body,
-                raw_text,
-                folded_from_sse: is_sse,
-            }
-        }
-        Err(message) => {
-            if let Ok(s_err) = advance_attempt(state, ProviderAttemptEvent::ReceiveTransportError) {
-                release_attempt(s_err);
-            }
-            ProviderAttemptOutcome::TransportError { message }
-        }
-    }
+    finalize_buffered_attempt(state, status, raw_text, is_sse)
 }

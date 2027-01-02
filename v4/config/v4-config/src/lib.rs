@@ -3,12 +3,14 @@
 
 mod auth_circuit;
 mod compiled;
+mod compiled_server;
 #[cfg(test)]
 mod dialect_tests;
 mod io;
 mod manifest;
 mod publish_circuit;
 mod schema;
+mod schema_meta;
 mod synth_circuit;
 mod tables;
 
@@ -17,9 +19,10 @@ pub use auth_circuit::{
 };
 pub use compiled::{
     CompiledAccountRotation, CompiledAuthEntry, CompiledConcurrencyPolicy, CompiledInterface,
-    CompiledProvider, CompiledRouteMember, CompiledServer, DEFAULT_ACQUIRE_TIMEOUT_MS,
-    DEFAULT_ROTATION_PERIOD_MS, DEFAULT_STALE_LEASE_MS,
+    CompiledProvider, DEFAULT_ACQUIRE_TIMEOUT_MS, DEFAULT_ROTATION_PERIOD_MS,
+    DEFAULT_STALE_LEASE_MS,
 };
+pub use compiled_server::{CompiledRouteMember, CompiledServer};
 pub use io::{check_config_file, load_config_manifest, validate_external_provider_override};
 pub use manifest::{
     ConfigCheckSummary, ConfigError, ConfigManifest, ConfigParsed, ConfigRawSource,

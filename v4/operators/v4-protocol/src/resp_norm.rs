@@ -57,9 +57,7 @@ fn make_tool_call(id: String, name: String, arguments: String) -> Value {
 }
 
 pub(crate) fn map_stop_reason(table: &'static [(&'static str, &'static str)], raw: &str) -> &'static str {
-    lut::lookup_unique(table, |(k, _)| cmp::eq(*k, raw))
-        .map(|(_, v)| *v)
-        .unwrap_or("stop")
+    v4_ontology::l0::lut_or_default(table, raw, "stop")
 }
 
 fn build_canonical_chat(f: CanonicalRespFields) -> Value {
@@ -153,11 +151,13 @@ fn norm_resp_responses(body: Value) -> Value {
                 (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
                 |(mut txts, mut rsns, mut refs, mut calls), item| {
                     let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
-                    let _ = mux::gate_opt(cmp::eq(item_type, "reasoning"), ()).map(|_| {
+                    mux::gate_opt(cmp::eq(item_type, "reasoning"), ()).into_iter().for_each(|()| {
                         let chunk = collect_responses_reasoning(item);
-                        let _ = mux::gate_opt(is_non_empty_str(&chunk), ()).map(|_| rsns.push(chunk));
+                        let () = mux::gate_opt(is_non_empty_str(&chunk), ()).map_or((), |()| {
+                            rsns.push(chunk);
+                        });
                     });
-                    let _ = mux::gate_opt(cmp::eq(item_type, "function_call"), ()).map(|_| {
+                    mux::gate_opt(cmp::eq(item_type, "function_call"), ()).into_iter().for_each(|()| {
                         let call_id = item
                             .get("call_id")
                             .or_else(|| item.get("id"))
@@ -171,22 +171,26 @@ fn norm_resp_responses(body: Value) -> Value {
                             .to_owned();
                         calls.push(make_tool_call(call_id, json_str_or_empty(item, "name"), args));
                     });
-                    let _ = mux::gate_opt(cmp::ne(item_type, "reasoning"), ())
-                        .and_then(|_| item.get("content").and_then(Value::as_array))
-                        .map(|parts| {
+                    mux::gate_opt(cmp::ne(item_type, "reasoning"), ())
+                        .and_then(|()| item.get("content").and_then(Value::as_array))
+                        .into_iter()
+                        .for_each(|parts| {
                             parts.iter().for_each(|p| {
                                 let pk = p.get("type").and_then(Value::as_str).unwrap_or("");
                                 let is_thought = is_thought_or_reasoning_part(p);
                                 let is_refusal = cmp::eq(pk, "refusal");
-                                let _ = mux::gate_opt(is_thought, ())
-                                    .and_then(|_| p.get("thinking").or_else(|| p.get("text")).and_then(Value::as_str))
-                                    .map(|s| rsns.push(s.to_owned()));
-                                let _ = mux::gate_opt(is_refusal, ())
-                                    .and_then(|_| p.get("refusal").or_else(|| p.get("text")).and_then(Value::as_str))
-                                    .map(|s| refs.push(s.to_owned()));
-                                let _ = mux::gate_opt(logic::not(logic::or(is_thought, is_refusal)), ())
-                                    .and_then(|_| p.get("text").and_then(Value::as_str))
-                                    .map(|s| txts.push(s.to_owned()));
+                                mux::gate_opt(is_thought, ())
+                                    .and_then(|()| p.get("thinking").or_else(|| p.get("text")).and_then(Value::as_str))
+                                    .into_iter()
+                                    .for_each(|s| rsns.push(s.to_owned()));
+                                mux::gate_opt(is_refusal, ())
+                                    .and_then(|()| p.get("refusal").or_else(|| p.get("text")).and_then(Value::as_str))
+                                    .into_iter()
+                                    .for_each(|s| refs.push(s.to_owned()));
+                                mux::gate_opt(logic::not(logic::or(is_thought, is_refusal)), ())
+                                    .and_then(|()| p.get("text").and_then(Value::as_str))
+                                    .into_iter()
+                                    .for_each(|s| txts.push(s.to_owned()));
                             });
                         });
                     (txts, rsns, refs, calls)
@@ -237,13 +241,15 @@ fn norm_resp_anthropic(body: Value) -> Value {
                 (Vec::new(), Vec::new(), Vec::new()),
                 |(mut txts, mut rsns, mut calls), b| {
                     let kind = b.get("type").and_then(Value::as_str).unwrap_or("");
-                    let _ = mux::gate_opt(cmp::eq(kind, "text"), ())
-                        .and_then(|_| b.get("text").and_then(Value::as_str))
-                        .map(|t| txts.push(t));
-                    let _ = mux::gate_opt(cmp::eq(kind, "thinking"), ())
-                        .and_then(|_| b.get("thinking").or_else(|| b.get("text")).and_then(Value::as_str))
-                        .map(|t| rsns.push(t));
-                    let _ = mux::gate_opt(cmp::eq(kind, "tool_use"), ()).map(|_| {
+                    mux::gate_opt(cmp::eq(kind, "text"), ())
+                        .and_then(|()| b.get("text").and_then(Value::as_str))
+                        .into_iter()
+                        .for_each(|t| txts.push(t));
+                    mux::gate_opt(cmp::eq(kind, "thinking"), ())
+                        .and_then(|()| b.get("thinking").or_else(|| b.get("text")).and_then(Value::as_str))
+                        .into_iter()
+                        .for_each(|t| rsns.push(t));
+                    mux::gate_opt(cmp::eq(kind, "tool_use"), ()).into_iter().for_each(|()| {
                         let args = b.get("input").cloned().unwrap_or_else(|| json!({})).to_string();
                         calls.push(make_tool_call(
                             json_str_or_empty(b, "id"),
@@ -288,13 +294,15 @@ fn norm_resp_gemini(body: Value) -> Value {
                 (Vec::new(), Vec::new(), Vec::new()),
                 |(mut txts, mut rsns, mut calls), (idx, p)| {
                     let is_thought = is_thought_or_reasoning_part(p);
-                    let _ = mux::gate_opt(is_thought, ())
-                        .and_then(|_| p.get("text").and_then(Value::as_str))
-                        .map(|t| rsns.push(t));
-                    let _ = mux::gate_opt(logic::not(is_thought), ())
-                        .and_then(|_| p.get("text").and_then(Value::as_str))
-                        .map(|t| txts.push(t));
-                    let _ = p.get("functionCall").map(|fc| {
+                    mux::gate_opt(is_thought, ())
+                        .and_then(|()| p.get("text").and_then(Value::as_str))
+                        .into_iter()
+                        .for_each(|t| rsns.push(t));
+                    mux::gate_opt(logic::not(is_thought), ())
+                        .and_then(|()| p.get("text").and_then(Value::as_str))
+                        .into_iter()
+                        .for_each(|t| txts.push(t));
+                    p.get("functionCall").into_iter().for_each(|fc| {
                         let args = fc.get("args").cloned().unwrap_or_else(|| json!({})).to_string();
                         calls.push(make_tool_call(
                             format!("call_gemini_{idx}"),

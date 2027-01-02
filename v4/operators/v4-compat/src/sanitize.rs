@@ -26,7 +26,9 @@ fn is_encrypted_content_part(part: &Value) -> bool {
 
 fn strip_reasoning_cipher(mut obj: Map<String, Value>) -> Map<String, Value> {
     let should_remove = is_item_type(&obj, "reasoning");
-    let _ = mux::gate_opt(should_remove, ()).and_then(|()| obj.remove("encrypted_content"));
+    mux::gate_opt(should_remove, ()).into_iter().for_each(|()| {
+        obj.remove("encrypted_content");
+    });
     obj
 }
 
@@ -52,7 +54,9 @@ fn strip_agent_message_cipher_parts(
         })
         .transpose()?
         .flatten();
-    let _ = next_content.map(|retained| obj.insert("content".to_owned(), Value::Array(retained)));
+    next_content.into_iter().for_each(|retained| {
+        obj.insert("content".to_owned(), Value::Array(retained));
+    });
     Ok(obj)
 }
 
@@ -109,7 +113,9 @@ pub fn strip_foreign_encrypted_content(
                 .map(|opt| opt.unwrap_or(input_val))
         })
         .transpose()?;
-    let _ = next_input.map(|val| root.insert("input".to_owned(), val));
+    next_input.into_iter().for_each(|val| {
+        root.insert("input".to_owned(), val);
+    });
     Ok(Value::Object(root))
 }
 
@@ -142,8 +148,8 @@ fn normalize_tool_entry(entry: Value) -> Value {
         normalized.insert("name".to_owned(), Value::String(name.to_owned()));
         let description = trimmed_non_empty(tool_obj, "description")
             .or_else(|| trimmed_non_empty(fn_obj, "description"));
-        let _ = description.map(|desc| {
-            normalized.insert("description".to_owned(), Value::String(desc.to_owned()))
+        description.into_iter().for_each(|desc| {
+            normalized.insert("description".to_owned(), Value::String(desc.to_owned()));
         });
         let raw_params = tool_obj.get("parameters").or_else(|| fn_obj.get("parameters"));
         normalized.insert(
@@ -151,7 +157,9 @@ fn normalize_tool_entry(entry: Value) -> Value {
             normalize_responses_tool_parameters(raw_params),
         );
         let strict = tool_obj.get("strict").or_else(|| fn_obj.get("strict"));
-        let _ = strict.map(|flag| normalized.insert("strict".to_owned(), flag.clone()));
+        strict.into_iter().for_each(|flag| {
+            normalized.insert("strict".to_owned(), flag.clone());
+        });
         Some(Value::Object(normalized))
     });
     flattened.unwrap_or(entry)
@@ -170,6 +178,8 @@ pub fn normalize_responses_function_tools(body: Value) -> Value {
     let next_tools = root.get("tools").and_then(Value::as_array).map(|tools| {
         Value::Array(tools.iter().cloned().map(normalize_tool_entry).collect())
     });
-    let _ = next_tools.map(|val| root.insert("tools".to_owned(), val));
+    next_tools.into_iter().for_each(|val| {
+        root.insert("tools".to_owned(), val);
+    });
     Value::Object(root)
 }

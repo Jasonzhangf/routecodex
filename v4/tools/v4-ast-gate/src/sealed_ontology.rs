@@ -60,23 +60,35 @@ fn type_ident_name(ty: &Type) -> Option<String> {
     }
 }
 
-fn forbidden_derives(attrs: &[Attribute]) -> Vec<(String, usize)> {
+fn forbidden_derives(attrs: &[Attribute]) -> Result<Vec<(String, usize)>, (usize, String)> {
     let mut found = Vec::new();
     for attr in attrs {
         if !attr.path().is_ident("derive") {
             continue;
         }
-        let _ = attr.parse_nested_meta(|meta| {
-            if let Some(seg) = meta.path.segments.last() {
+        let paths = attr
+            .parse_args_with(
+                syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated,
+            )
+            .map_err(|err| {
+                let line = attr
+                    .path()
+                    .segments
+                    .last()
+                    .map(|s| s.ident.span().start().line)
+                    .unwrap_or(1);
+                (line, format!("failed to parse #[derive(...)]: {err}"))
+            })?;
+        for path in paths {
+            if let Some(seg) = path.segments.last() {
                 let name = seg.ident.to_string();
                 if FORBIDDEN_DERIVES.contains(&name.as_str()) {
                     found.push((name, seg.ident.span().start().line));
                 }
             }
-            Ok(())
-        });
+        }
     }
-    found
+    Ok(found)
 }
 
 struct SealedVisitor<'a> {
@@ -96,12 +108,23 @@ impl SealedVisitor<'_> {
     }
 
     fn check_derives(&mut self, name: &str, attrs: &[Attribute]) {
-        for (derive_name, line) in forbidden_derives(attrs) {
-            self.push(
-                "SEALED_FORBIDDEN_DERIVE",
-                line,
-                format!("sealed type `{name}` must not derive `{derive_name}`"),
-            );
+        match forbidden_derives(attrs) {
+            Ok(derives) => {
+                for (derive_name, line) in derives {
+                    self.push(
+                        "SEALED_FORBIDDEN_DERIVE",
+                        line,
+                        format!("sealed type `{name}` must not derive `{derive_name}`"),
+                    );
+                }
+            }
+            Err((line, message)) => {
+                self.push(
+                    "SEALED_DERIVE_PARSE_ERROR",
+                    line,
+                    format!("sealed type `{name}`: {message}"),
+                );
+            }
         }
     }
 }

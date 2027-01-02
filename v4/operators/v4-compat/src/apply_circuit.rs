@@ -124,10 +124,10 @@ fn remove_pointer(mut body: Value, segments: &[String]) -> (Value, Option<Value>
 }
 
 fn insert_if_absent(mut body: Value, segments: &[String], value: Value) -> Value {
-    let _ = segments.split_last().and_then(|(key, parent)| {
-        ensure_parent_object_mut(&mut body, parent).map(|map| {
+    let () = segments.split_last().map_or((), |(key, parent)| {
+        let () = ensure_parent_object_mut(&mut body, parent).map_or((), |map| {
             map.entry(key.clone()).or_insert(value);
-        })
+        });
     });
     body
 }

@@ -1,5 +1,6 @@
 mod common;
 mod dup_operator;
+mod fs_io;
 mod line_limit;
 mod sealed_ontology;
 mod zero_branch;
