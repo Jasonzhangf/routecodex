@@ -23,6 +23,8 @@ No current production defect from those anchors was reproduced. No product chang
 
 ## Commands and observed results
 
+The table below records the worker's execution report. Original stdout/stderr for these gates was removed during scratch cleanup and is not available for independent review. Except for the retained public-entry artifacts and root AppSDK invocation records identified below, these results have not been independently rechecked against raw stdout. No full gate rerun was performed for this documentation-only receipt.
+
 Run from the exclusive worktree `bug0011-v4-20270101`:
 
 | Command | Actual result |
@@ -39,6 +41,8 @@ Run from the exclusive worktree `bug0011-v4-20270101`:
 | `appsdk verify .` | Exit 1, `REQUIREMENTS_INVALID`, both in the candidate and the unchanged real main checkout. This root-level existing failure remains unresolved; do not report all project gates green. |
 
 `table_tool.py` above is the installed `~/.agents/skills/table-driven-architecture/scripts/table_tool.py`.
+
+Root AppSDK raw invocation side evidence is retained at candidate `.appsdk-control/command-invocations.jsonl:1-2` (`2027-01-02T03:33:35.534603+00:00` and `03:34:27.911242+00:00`) and unchanged main `/Users/fanzhang/github/routecodex/.appsdk-control/command-invocations.jsonl:132` (`2027-01-02T03:35:06.571248+00:00`). All three records state `outcome: error`, `error_code: REQUIREMENTS_INVALID`. A read-only `git diff -- .appsdk/project.json .appsdk/requirements.json .appsdk/goal.json` on main returned no output. These are invocation records, not retained original stdout or a diagnosis of the invalid requirement. Per review direction, neither root verification nor the unrelated full suite was rerun.
 
 The compiler emitted a non-fatal `rust-objcopy` warning about missing `libLLVM.dylib` during debug stripping. Compilation and the executed binaries succeeded. No toolchain mutation was needed.
 
