@@ -29,7 +29,7 @@ pub struct AllowlistEntry {
 
 impl Allowlist {
     pub fn load(path: &Path) -> Result<Self, String> {
-        let raw = std::fs::read_to_string(path)
+        let raw = crate::fs_io::read_text(path)
             .map_err(|err| format!("failed to read allowlist {}: {err}", path.display()))?;
         let allowlist: Self = serde_json::from_str(&raw)
             .map_err(|err| format!("failed to parse allowlist {}: {err}", path.display()))?;
@@ -102,7 +102,7 @@ where
     F: FnMut(&str, &syn::File),
 {
     for (rel, path) in collect_target_rs_files(root) {
-        let Ok(content) = std::fs::read_to_string(&path) else {
+        let Ok(content) = crate::fs_io::read_text(&path) else {
             continue;
         };
         let Ok(file) = syn::parse_file(&content) else {

@@ -1,10 +1,12 @@
-//! Serde deserialization ACL for V2/V3 RouteCodex TOML configs and `provider/*/config.v2.toml`.
+// @chip:circuit-pure
+// @ontology:external-dto
+//! Pure serde deserialization ACL for V2/V3 RouteCodex TOML configs and `provider/*/config.v2.toml`.
 //!
-//! Registered in `tools/v4-ast-gate/shell-allowlist.json`. All parsed structures
-//! stay `pub(crate)` inside `v4-config` so untrusted TOML never leaks past the
-//! `v4_config_publish_circuit` publication gate.
+//! All parsed structures stay `pub(crate)` inside `v4-config` so untrusted TOML never leaks
+//! past the `v4_config_publish_circuit` publication gate.
 
 use crate::schema_meta::resolve_member_ref;
+use pipeline_runtime::operators::{cmp, logic, mux};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,25 +33,16 @@ pub(crate) struct RawConfigToml {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(untagged)]
-pub(crate) enum RawModelsSpec {
-    List(Vec<String>),
-    Map(BTreeMap<String, Value>),
-}
+#[serde(transparent)]
+pub(crate) struct RawModelsSpec(pub(crate) Value);
 
 impl RawModelsSpec {
-    pub(crate) fn as_list(&self) -> Option<&[String]> {
-        match self {
-            Self::List(list) => Some(list.as_slice()),
-            Self::Map(_) => None,
-        }
+    pub(crate) fn as_array(&self) -> Option<&[Value]> {
+        self.0.as_array().map(Vec::as_slice)
     }
 
-    pub(crate) fn as_map(&self) -> Option<&BTreeMap<String, Value>> {
-        match self {
-            Self::List(_) => None,
-            Self::Map(map) => Some(map),
-        }
+    pub(crate) fn as_object(&self) -> Option<&serde_json::Map<String, Value>> {
+        self.0.as_object()
     }
 }
 
@@ -281,14 +274,16 @@ fn parse_external_provider(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(dir_name);
-    if !dir_name.is_empty() && file_id != dir_name {
-        return Err((
+    let mismatch = logic::and(logic::not(dir_name.is_empty()), logic::not(cmp::eq(file_id, dir_name)));
+    mux::select_result(
+        logic::not(mismatch),
+        (file_id.to_owned(), parsed.provider),
+        (
             dir_name.to_owned(),
             "CFG_PROVIDER_ID_MISMATCH",
             format!("provider directory `{dir_name}` does not match providerId `{file_id}`"),
-        ));
-    }
-    Ok((file_id.to_owned(), parsed.provider))
+        ),
+    )
 }
 
 /// Merge external `provider/<id>/config.v2.toml` contents into `raw.providers`.
@@ -298,13 +293,15 @@ pub(crate) fn merge_external_providers(
     external: &[(String, String)],
 ) -> Result<(), (String, &'static str, String)> {
     let referenced = collect_referenced_providers(raw);
-    for (dir_name, content) in external {
+    external.iter().try_for_each(|(dir_name, content)| {
         let (file_id, provider) = parse_external_provider(dir_name, content)?;
-        let active = provider.enabled != Some(false);
-        let needed = referenced.is_empty() || referenced.contains(&file_id);
-        if active && needed {
-            raw.providers.entry(file_id).or_insert(provider);
-        }
-    }
-    Ok(())
+        let active = logic::not(cmp::eq(provider.enabled, Some(false)));
+        let needed = logic::or(referenced.is_empty(), referenced.contains(&file_id));
+        mux::gate_opt(logic::and(active, needed), (file_id, provider))
+            .into_iter()
+            .for_each(|(id, p)| {
+                let _inserted: &mut RawProviderConfig = raw.providers.entry(id).or_insert(p);
+            });
+        Ok(())
+    })
 }

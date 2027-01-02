@@ -83,14 +83,22 @@ pub(crate) fn release_attempt(state: SealedState<ProviderAttemptState>) {
     }
 }
 
+fn finalize_attempt(
+    state: SealedState<ProviderAttemptState>,
+    event: ProviderAttemptEvent,
+    label: &str,
+) {
+    match advance_attempt(state, event) {
+        Ok(next) => release_attempt(next),
+        Err(err) => eprintln!("v4-transport {label} transition failed: {err}"),
+    }
+}
+
 pub(crate) fn fail_transport(
     state: SealedState<ProviderAttemptState>,
     message: String,
 ) -> ProviderAttemptOutcome {
-    match advance_attempt(state, ProviderAttemptEvent::ReceiveTransportError) {
-        Ok(s_err) => release_attempt(s_err),
-        Err(err) => eprintln!("v4-transport transport-error transition failed: {err}"),
-    }
+    finalize_attempt(state, ProviderAttemptEvent::ReceiveTransportError, "transport-error");
     ProviderAttemptOutcome::TransportError { message }
 }
 
@@ -99,10 +107,7 @@ pub(crate) fn fail_http_error(
     status: u16,
     body: String,
 ) -> ProviderAttemptOutcome {
-    match advance_attempt(state, ProviderAttemptEvent::ReceiveHttpError) {
-        Ok(s_http) => release_attempt(s_http),
-        Err(err) => eprintln!("v4-transport http-error transition failed: {err}"),
-    }
+    finalize_attempt(state, ProviderAttemptEvent::ReceiveHttpError, "http-error");
     ProviderAttemptOutcome::UpstreamHttpError { status, body }
 }
 
@@ -113,10 +118,7 @@ pub(crate) fn succeed_buffered(
     raw_text: String,
     folded_from_sse: bool,
 ) -> ProviderAttemptOutcome {
-    match advance_attempt(state, ProviderAttemptEvent::ReceiveSuccess) {
-        Ok(s_ok) => release_attempt(s_ok),
-        Err(err) => eprintln!("v4-transport success transition failed: {err}"),
-    }
+    finalize_attempt(state, ProviderAttemptEvent::ReceiveSuccess, "success");
     ProviderAttemptOutcome::BufferedSuccess {
         status,
         body,

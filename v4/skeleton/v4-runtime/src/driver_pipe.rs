@@ -3,7 +3,7 @@
 //! continuation body helpers, and error-fact builders for `driver`.
 
 use pipeline_runtime::ontology::CompositeChip;
-use pipeline_runtime::operators::{cmp, logic, lut, mux};
+use pipeline_runtime::operators::{cmp, logic, mux};
 use serde_json::{json, Value};
 use v4_compat::{
     normalize_responses_function_tools, strip_foreign_encrypted_content, v4_compat_apply_circuit,
@@ -31,9 +31,7 @@ const ENDPOINT_PROTOCOL_TABLE: &[(WireProtocol, &str)] = &[
 ];
 
 pub(super) fn endpoint_for_protocol(proto: WireProtocol) -> &'static str {
-    lut::lookup_unique(ENDPOINT_PROTOCOL_TABLE, |(p, _)| cmp::eq(*p, proto))
-        .map(|(_, ep)| *ep)
-        .unwrap_or("/v1/chat/completions")
+    v4_ontology::l0::lut_or_default(ENDPOINT_PROTOCOL_TABLE, proto, "/v1/chat/completions")
 }
 
 pub(super) fn frames_to_bytes(frames: Vec<SseFrame>) -> Vec<Vec<u8>> {

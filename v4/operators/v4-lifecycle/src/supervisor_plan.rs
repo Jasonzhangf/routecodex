@@ -71,8 +71,7 @@ pub(crate) fn server_log_path(state_dir: &Path) -> PathBuf {
 }
 
 pub(crate) fn parse_only_port(raw: Option<String>) -> Option<u16> {
-    raw.and_then(|s| s.trim().parse::<u16>().ok())
-        .filter(|port| cmp::gt(*port, 0))
+    v4_ontology::l0::parse_positive_u32(raw.as_deref()).and_then(|n| u16::try_from(n).ok())
 }
 
 pub(crate) fn is_valid_pid(pid: u32) -> bool {
@@ -116,9 +115,7 @@ pub(crate) fn health_host(bind: &str) -> String {
 }
 
 pub(crate) fn state_label(state: ServerSupervisorState) -> &'static str {
-    lut::lookup_unique(STATE_LABELS, |(k, _)| cmp::eq(*k, state))
-        .map(|(_, label)| *label)
-        .unwrap_or("Failed")
+    v4_ontology::l0::lut_or_default(STATE_LABELS, state, "Failed")
 }
 
 pub(crate) fn drive_step(

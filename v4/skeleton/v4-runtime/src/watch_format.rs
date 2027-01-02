@@ -9,32 +9,16 @@ mod watch_render;
 use pipeline_runtime::operators::{cmp, logic, mux};
 use serde_json::Value;
 
+pub(crate) use watch_render::resolve_console_color_policy;
 pub use watch_render::{
     align_display_width, char_display_width, display_width, fit_display_width, format_local_hms,
     resolve_session_color, truncate_display_width_middle,
 };
 use watch_render::{
-    default_endpoint, format_layered, format_target, format_usage_fields,
-    resolve_console_color_policy, resolve_entry_color_key, short_protocol, ANSI_DEBUG_DIM,
-    ANSI_ERROR_RED, ANSI_ERROR_TEXT_WHITE, ANSI_REQUEST_CYAN, ANSI_RESET, CONTENT_TAG_WIDTH,
-    PORT_PROTO_WIDTH, PROJECT_WIDTH, REQUEST_COUNT_WIDTH,
+    default_endpoint, format_layered, format_target, format_usage_fields, resolve_entry_color_key,
+    short_protocol, ANSI_DEBUG_DIM, ANSI_ERROR_RED, ANSI_ERROR_TEXT_WHITE, ANSI_REQUEST_CYAN,
+    ANSI_RESET, CONTENT_TAG_WIDTH, PORT_PROTO_WIDTH, PROJECT_WIDTH, REQUEST_COUNT_WIDTH,
 };
-
-/// Match V3 console color policy: ON by default unless explicitly disabled.
-pub fn is_console_color_enabled(no_color_flag: bool) -> bool {
-    let routecodex_force = std::env::var("ROUTECODEX_FORCE_LOG_COLOR")
-        .ok()
-        .or_else(|| std::env::var("RCC_FORCE_LOG_COLOR").ok())
-        .unwrap_or_default();
-    let no_color_env = std::env::var("NO_COLOR").ok();
-    let force_color_env = std::env::var("FORCE_COLOR").ok();
-    resolve_console_color_policy(
-        no_color_flag,
-        &routecodex_force,
-        no_color_env.as_deref(),
-        force_color_env.as_deref(),
-    )
-}
 
 struct AccessContext<'a> {
     obj: &'a Value,

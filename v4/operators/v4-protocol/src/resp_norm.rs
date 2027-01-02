@@ -57,9 +57,7 @@ fn make_tool_call(id: String, name: String, arguments: String) -> Value {
 }
 
 pub(crate) fn map_stop_reason(table: &'static [(&'static str, &'static str)], raw: &str) -> &'static str {
-    lut::lookup_unique(table, |(k, _)| cmp::eq(*k, raw))
-        .map(|(_, v)| *v)
-        .unwrap_or("stop")
+    v4_ontology::l0::lut_or_default(table, raw, "stop")
 }
 
 fn build_canonical_chat(f: CanonicalRespFields) -> Value {

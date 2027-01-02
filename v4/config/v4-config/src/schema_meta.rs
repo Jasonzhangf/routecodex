@@ -220,10 +220,14 @@ pub(crate) fn extract_provider_meta(raw: &RawProviderConfig) -> ExtractedProvide
     let mut model_turn_limits = BTreeMap::new();
 
     raw.models.as_ref().into_iter().for_each(|spec| {
-        spec.as_list().into_iter().for_each(|list| {
-            models.extend(list.iter().map(|m| m.trim().to_string()));
+        spec.as_array().into_iter().for_each(|list| {
+            models.extend(
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .map(|m| m.trim().to_string()),
+            );
         });
-        spec.as_map().into_iter().for_each(|map| {
+        spec.as_object().into_iter().for_each(|map| {
             map.iter().for_each(|(model_id, entry)| {
                 models.push(model_id.trim().to_string());
                 collect_model_entry(

@@ -76,3 +76,20 @@ where
     };
     flag_lut::decide_flag_row(&policy, input)
 }
+
+/// Shared L0 unique-key lookup returning `fallback` when no row matches.
+pub fn lut_or_default<K: Copy + PartialEq, V: Copy>(
+    table: &[(K, V)],
+    key: K,
+    fallback: V,
+) -> V {
+    lut::lookup_unique(table, |(candidate, _)| cmp::eq(*candidate, key))
+        .map(|(_, value)| *value)
+        .unwrap_or(fallback)
+}
+
+/// Shared L0 parser returning a trimmed positive `u32` from optional raw text.
+pub fn parse_positive_u32(raw: Option<&str>) -> Option<u32> {
+    raw.and_then(|s| s.trim().parse::<u32>().ok())
+        .filter(|value| cmp::gt(*value, 0))
+}

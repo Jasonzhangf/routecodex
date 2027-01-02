@@ -27,7 +27,7 @@ const SENSITIVE_KEYS: &[&str] = &[
     "password",
 ];
 
-// @table:protocols id=v4.protocols.sample_subdirs object=ServerSupervisor
+/// Protocol ID to debug-sample subdirectory mapping (non-canonical display alias table).
 const PROTOCOL_SUBDIRS: &[(&str, &str)] = &[
     ("openai-chat", "openai-chat-completions"),
     ("openai-responses", "openai-responses"),

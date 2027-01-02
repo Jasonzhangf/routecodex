@@ -44,13 +44,13 @@ mod tests {
 
     #[test]
     fn color_policy_defaults_on_and_honors_no_color_flag() {
-        assert!(!is_console_color_enabled(true));
+        assert!(!crate::watch::is_console_color_enabled(true));
         if std::env::var("NO_COLOR").ok().unwrap_or_default().is_empty()
             && std::env::var("FORCE_COLOR").ok().unwrap_or_default() != "0"
             && std::env::var("ROUTECODEX_FORCE_LOG_COLOR").ok().unwrap_or_default().is_empty()
             && std::env::var("RCC_FORCE_LOG_COLOR").ok().unwrap_or_default().is_empty()
         {
-            assert!(is_console_color_enabled(false));
+            assert!(crate::watch::is_console_color_enabled(false));
         }
     }
 

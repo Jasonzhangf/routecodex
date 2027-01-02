@@ -17,7 +17,7 @@ pub fn check_zero_branch(root: &Path, allowlist: &Allowlist) -> (usize, Vec<Viol
             continue;
         }
         checked += 1;
-        let Ok(content) = std::fs::read_to_string(&path) else {
+        let Ok(content) = crate::fs_io::read_text(&path) else {
             violations.push(Violation {
                 check: "zero_branch".to_string(),
                 code: "READ_ERROR".to_string(),

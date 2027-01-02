@@ -148,12 +148,21 @@ fn upsert_responses_message(state: &mut FoldState, item: &Value, overwrite_args:
         });
 }
 
+fn dispatch_kind<A, B>(
+    table: &[(&str, fn(&mut FoldState, A, B))],
+    kind: &str,
+    state: &mut FoldState,
+    a: A,
+    b: B,
+) {
+    let () = lut::lookup_unique(table, |(k, _)| cmp::eq(*k, kind))
+        .ok()
+        .map_or((), |(_, handler)| handler(state, a, b));
+}
+
 fn upsert_responses_item(state: &mut FoldState, item: &Value, overwrite_args: bool) {
     let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
-    lut::lookup_unique(RESPONSES_ITEM_HANDLERS, |(k, _)| cmp::eq(*k, kind))
-        .ok()
-        .into_iter()
-        .for_each(|(_, handler)| handler(state, item, overwrite_args));
+    dispatch_kind(RESPONSES_ITEM_HANDLERS, kind, state, item, overwrite_args);
 }
 
 fn fold_resp_text_delta(state: &mut FoldState, _ev: &str, chunk: &Value) {
@@ -236,10 +245,7 @@ pub(crate) fn fold_responses_event(state: &mut FoldState, event_name: Option<&st
         .get("response")
         .into_iter()
         .for_each(|resp| state.set_meta(resp));
-    lut::lookup_unique(RESPONSES_HANDLERS, |(name, _)| cmp::eq(*name, ev))
-        .ok()
-        .into_iter()
-        .for_each(|(_, handler)| handler(state, ev, chunk));
+    dispatch_kind(RESPONSES_HANDLERS, ev, state, ev, chunk);
 }
 
 fn fold_ant_message_start(state: &mut FoldState, _block_idx: usize, chunk: &Value) {
@@ -271,14 +277,21 @@ fn fold_ant_block_tool_use(state: &mut FoldState, block_idx: usize, block: &Valu
     );
 }
 
-fn fold_ant_block_start(state: &mut FoldState, block_idx: usize, chunk: &Value) {
-    chunk.get("content_block").into_iter().for_each(|block| {
-        let kind = block.get("type").and_then(Value::as_str).unwrap_or("");
-        lut::lookup_unique(ANTHROPIC_BLOCK_START_HANDLERS, |(k, _)| cmp::eq(*k, kind))
-            .ok()
-            .into_iter()
-            .for_each(|(_, handler)| handler(state, block_idx, block));
+fn dispatch_nested(
+    table: &[(&str, fn(&mut FoldState, usize, &Value))],
+    field: &str,
+    state: &mut FoldState,
+    block_idx: usize,
+    chunk: &Value,
+) {
+    chunk.get(field).into_iter().for_each(|sub| {
+        let kind = sub.get("type").and_then(Value::as_str).unwrap_or("");
+        dispatch_kind(table, kind, state, block_idx, sub);
     });
+}
+
+fn fold_ant_block_start(state: &mut FoldState, block_idx: usize, chunk: &Value) {
+    dispatch_nested(ANTHROPIC_BLOCK_START_HANDLERS, "content_block", state, block_idx, chunk);
 }
 
 fn fold_ant_delta_text(state: &mut FoldState, _block_idx: usize, delta: &Value) {
@@ -305,13 +318,7 @@ fn fold_ant_delta_input_json(state: &mut FoldState, block_idx: usize, delta: &Va
 }
 
 fn fold_ant_block_delta(state: &mut FoldState, block_idx: usize, chunk: &Value) {
-    chunk.get("delta").into_iter().for_each(|delta| {
-        let kind = delta.get("type").and_then(Value::as_str).unwrap_or("");
-        lut::lookup_unique(ANTHROPIC_BLOCK_DELTA_HANDLERS, |(k, _)| cmp::eq(*k, kind))
-            .ok()
-            .into_iter()
-            .for_each(|(_, handler)| handler(state, block_idx, delta));
-    });
+    dispatch_nested(ANTHROPIC_BLOCK_DELTA_HANDLERS, "delta", state, block_idx, chunk);
 }
 
 fn fold_ant_message_delta(state: &mut FoldState, _block_idx: usize, chunk: &Value) {
@@ -340,10 +347,7 @@ pub(crate) fn fold_anthropic_event(state: &mut FoldState, event_name: Option<&st
         .or(event_name)
         .unwrap_or("");
     let block_idx = chunk.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-    lut::lookup_unique(ANTHROPIC_HANDLERS, |(name, _)| cmp::eq(*name, ev))
-        .ok()
-        .into_iter()
-        .for_each(|(_, handler)| handler(state, block_idx, chunk));
+    dispatch_kind(ANTHROPIC_HANDLERS, ev, state, block_idx, chunk);
 }
 
 fn fold_gemini_part(state: &mut FoldState, part: &Value) {

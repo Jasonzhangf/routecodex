@@ -15,7 +15,7 @@ pub(crate) const ANSI_DEBUG_DIM: &str = "\x1b[2;90m";
 pub(crate) const ANSI_ERROR_RED: &str = "\x1b[31m";
 pub(crate) const ANSI_ERROR_TEXT_WHITE: &str = "\x1b[97m";
 
-// @table:protocols id=v4.protocols.watch_force_color_tokens object=ServerSupervisor
+/// CLI/env force-color token table.
 const FORCE_COLOR_TOKENS: &[(&str, bool)] = &[
     ("1", true),
     ("true", true),
@@ -27,7 +27,7 @@ const FORCE_COLOR_TOKENS: &[(&str, bool)] = &[
     ("off", false),
 ];
 
-// @table:protocols id=v4.protocols.watch_short_protocols object=ServerSupervisor
+/// Display shorthand table for watch column rendering.
 const SHORT_PROTOCOL_MAP: &[(&str, &str)] = &[
     ("openai-responses", "responses"),
     ("openai-chat", "openai_chat"),
@@ -36,7 +36,7 @@ const SHORT_PROTOCOL_MAP: &[(&str, &str)] = &[
     ("openai-images", "images"),
 ];
 
-// @table:protocols id=v4.protocols.watch_default_endpoints object=ServerSupervisor
+/// Default display endpoint labels for watch log rendering.
 const DEFAULT_ENDPOINT_MAP: &[(&str, &str)] = &[
     ("openai-responses", "/v1/responses"),
     ("openai-chat", "/v1/chat/completions"),

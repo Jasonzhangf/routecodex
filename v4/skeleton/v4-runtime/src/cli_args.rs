@@ -174,9 +174,7 @@ pub fn resolve_state_dir_from(
 }
 
 pub fn parse_supervisor_pid(raw: Option<&str>, fallback_pid: u32) -> u32 {
-    raw.and_then(|s| s.trim().parse::<u32>().ok())
-        .filter(|pid| cmp::gt(*pid, 0))
-        .unwrap_or(fallback_pid)
+    v4_ontology::l0::parse_positive_u32(raw).unwrap_or(fallback_pid)
 }
 
 pub fn parse_only_port_from(

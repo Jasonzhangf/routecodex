@@ -16,6 +16,7 @@ const STATIC_INDEX_HTML: &str = include_str!("../../../webui/index.html");
 const STATIC_TOKENS_CSS: &str = include_str!("../../../webui/tokens.css");
 const STATIC_APP_CSS: &str = include_str!("../../../webui/app.css");
 const STATIC_APP_JS: &str = include_str!("../../../webui/app.js");
+const STATIC_PROVIDER_DRAWER_JS: &str = include_str!("../../../webui/provider_drawer.js");
 
 pub type StaticAssetRow = (&'static str, &'static str, &'static str);
 
@@ -26,6 +27,7 @@ pub const WEBUI_STATIC_ASSETS: &[StaticAssetRow] = &[
     ("/_routecodex/ui/index.html", STATIC_INDEX_HTML, "text/html; charset=utf-8"),
     ("/_routecodex/ui/tokens.css", STATIC_TOKENS_CSS, "text/css; charset=utf-8"),
     ("/_routecodex/ui/app.css", STATIC_APP_CSS, "text/css; charset=utf-8"),
+    ("/_routecodex/ui/provider_drawer.js", STATIC_PROVIDER_DRAWER_JS, "text/javascript; charset=utf-8"),
     ("/_routecodex/ui/app.js", STATIC_APP_JS, "text/javascript; charset=utf-8"),
 ];
 
@@ -34,6 +36,7 @@ pub const STANDALONE_ROOT_ASSETS: &[StaticAssetRow] = &[
     ("/index.html", STATIC_INDEX_HTML, "text/html; charset=utf-8"),
     ("/tokens.css", STATIC_TOKENS_CSS, "text/css; charset=utf-8"),
     ("/app.css", STATIC_APP_CSS, "text/css; charset=utf-8"),
+    ("/provider_drawer.js", STATIC_PROVIDER_DRAWER_JS, "text/javascript; charset=utf-8"),
     ("/app.js", STATIC_APP_JS, "text/javascript; charset=utf-8"),
 ];
 

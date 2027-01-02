@@ -8,7 +8,23 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use crate::watch_format::{format_watch_line, is_console_color_enabled};
+use crate::watch_format::{format_watch_line, resolve_console_color_policy};
+
+/// Match V3 console color policy: ON by default unless explicitly disabled.
+pub fn is_console_color_enabled(no_color_flag: bool) -> bool {
+    let routecodex_force = std::env::var("ROUTECODEX_FORCE_LOG_COLOR")
+        .ok()
+        .or_else(|| std::env::var("RCC_FORCE_LOG_COLOR").ok())
+        .unwrap_or_default();
+    let no_color_env = std::env::var("NO_COLOR").ok();
+    let force_color_env = std::env::var("FORCE_COLOR").ok();
+    resolve_console_color_policy(
+        no_color_flag,
+        &routecodex_force,
+        no_color_env.as_deref(),
+        force_color_env.as_deref(),
+    )
+}
 
 /// Expand a leading `~/` prefix using `$HOME`.
 pub fn expand_home_path(raw: &str) -> PathBuf {

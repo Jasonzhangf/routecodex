@@ -241,16 +241,22 @@ fn kernel_round_robin(
         .then(|| (req.rr_cursor as usize) % req.candidate_count)
 }
 
+fn eligible_top_lane(
+    lane_at: &dyn Fn(usize) -> V3L0CandidateLane,
+    idx: usize,
+    top: i32,
+) -> Option<V3L0CandidateLane> {
+    let lane = lane_at(idx);
+    (lane.eligible && lane.priority == top).then_some(lane)
+}
+
 fn kernel_priority_first(
     req: &V3L0PickRequest,
     max_prio: Option<i32>,
     lane_at: &dyn Fn(usize) -> V3L0CandidateLane,
 ) -> Option<usize> {
     let top = max_prio?;
-    (0..req.candidate_count).find(|&idx| {
-        let lane = lane_at(idx);
-        lane.eligible && lane.priority == top
-    })
+    (0..req.candidate_count).find(|&idx| eligible_top_lane(lane_at, idx, top).is_some())
 }
 
 fn kernel_weighted_sample(
@@ -260,8 +266,7 @@ fn kernel_weighted_sample(
 ) -> Option<usize> {
     let top = max_prio?;
     pick_weighted_range(req.candidate_count, req.sample, |idx| {
-        let lane = lane_at(idx);
-        (lane.eligible && lane.priority == top).then_some(lane.weight.max(1))
+        eligible_top_lane(lane_at, idx, top).map(|lane| lane.weight.max(1))
     })
 }
 
@@ -272,8 +277,7 @@ fn kernel_hrw_affinity(
 ) -> Option<usize> {
     let top = max_prio?;
     pick_hrw_range(req.candidate_count, req.session_seed, |idx| {
-        let lane = lane_at(idx);
-        (lane.eligible && lane.priority == top).then_some((lane.identity_hash, lane.weight.max(1)))
+        eligible_top_lane(lane_at, idx, top).map(|lane| (lane.identity_hash, lane.weight.max(1)))
     })
 }
 
