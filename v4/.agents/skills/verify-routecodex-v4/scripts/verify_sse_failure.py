@@ -38,6 +38,15 @@ class Upstream(BaseHTTPRequestHandler):
         if self.server.mode in ("truncated", "committed-truncated"):
             self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
+        if self.server.mode == "relay-success":
+            body = (
+                b'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"probe"}\n\n'
+                b'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp-relay","status":"completed","output":[{"id":"msg-relay","type":"message","role":"assistant","content":[{"type":"output_text","text":"probe"}]}],"usage":{"input_tokens":5,"output_tokens":2}}}\n\n'
+            )
+            self.wfile.write(body)
+            self.wfile.flush()
+            self.close_connection = True
+            return
         if self.server.mode == "truncated":
             self.wfile.write(b"20\r\ndata: {")
             self.wfile.flush()
@@ -80,8 +89,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", required=True)
     parser.add_argument("--output", required=True)
+    parser.add_argument("--entry", choices=("openai-responses", "openai-chat"), default="openai-responses")
     parser.add_argument("--stream", choices=("true", "false"), default="true")
-    parser.add_argument("--mode", choices=("error", "truncated", "committed-error", "coalesced-error", "native-failure", "mixed-newline", "committed-truncated", "client-disconnect"), default="error")
+    parser.add_argument("--mode", choices=("error", "truncated", "committed-error", "coalesced-error", "native-failure", "mixed-newline", "committed-truncated", "client-disconnect", "relay-success"), default="error")
     args = parser.parse_args()
     output = pathlib.Path(args.output).resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -114,7 +124,7 @@ streaming = "always"
 enabled = true
 bind = "127.0.0.1"
 port = {port}
-endpoints = ["openai-responses"]
+endpoints = ["{args.entry}"]
 [servers.test.routes.default]
 tiers = [[{{ provider = "synthetic", model = "m1" }}]]
 ''')
@@ -143,7 +153,8 @@ tiers = [[{{ provider = "synthetic", model = "m1" }}]]
                     started = time.monotonic()
                     record = {"stream": streaming}
                     try:
-                        conn.request("POST", "/v1/responses", json.dumps({"model": "m1", "input": "probe", "stream": streaming}), {"Content-Type": "application/json"})
+                        entry_path, entry_body = ("/v1/chat/completions", {"model": "m1", "messages": [{"role": "user", "content": "probe"}], "stream": streaming}) if args.entry == "openai-chat" else ("/v1/responses", {"model": "m1", "input": "probe", "stream": streaming})
+                        conn.request("POST", entry_path, json.dumps(entry_body), {"Content-Type": "application/json"})
                         response = conn.getresponse()
                         initial = b""
                         if args.mode in ("committed-error", "coalesced-error", "native-failure", "mixed-newline", "committed-truncated", "client-disconnect"):
@@ -220,6 +231,28 @@ tiers = [[{{ provider = "synthetic", model = "m1" }}]]
         assert row["status"] == 200, row
         assert expected_type in (row.get("error_hint") or ""), row
         print("PASS: committed Responses stream ends normally with response.failed")
+        return
+    if args.mode == "relay-success":
+        assert args.entry == "openai-chat", args.entry
+        assert len(upstream.requests) == 1, upstream.requests
+        [record] = observations
+        assert record.get("status") == 200, record
+        assert '"content":"probe"' in record["body"], record
+        assert '"finish_reason":"stop"' in record["body"], record
+        assert '"usage"' in record["body"], record
+        assert record["body"].rstrip().endswith("data: [DONE]"), record
+        assert record["body"].index('"content":"probe"') < record["body"].index('"finish_reason":"stop"'), record
+        terminal_rows = [
+            row for row in (json.loads(line[line.index('{'):]) for line in log_text.splitlines() if line.startswith('{'))
+            if row.get("event") in ("completed", "failed")
+        ]
+        assert len(terminal_rows) == 1, terminal_rows
+        [row] = terminal_rows
+        assert row["event"] == "completed", row
+        assert row["status"] == 200, row
+        assert not (row.get("error_hint") or ""), row
+        assert row.get("usage_out") == 2, row
+        print("PASS: relay translator tail flush kept lifecycle row completed with usage preserved")
         return
     assert all(row.get("transport") == "abort-before-headers" for row in observations), observations
     if args.mode == "truncated":

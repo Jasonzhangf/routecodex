@@ -192,15 +192,14 @@ async fn flush_tail_text(tx: &ChunkSender, buf: &mut PreCommitBuffer) -> bool {
     send_all_chunks(tx, tr.translate_line(tail)).await
 }
 
-async fn flush_stream_tail(tx: &ChunkSender, buf: &mut PreCommitBuffer) {
+async fn flush_stream_tail(tx: &ChunkSender, buf: &mut PreCommitBuffer) -> bool {
     if tx.is_closed() || !flush_tail_text(tx, buf).await {
-        return;
+        return false;
     }
-    if let Some(tr) = buf.translator.as_deref_mut() {
-        if !send_all_chunks(tx, tr.finish()).await {
-            eprintln!("v4-transport translator finish chunk dropped on client close");
-        }
-    }
+    let Some(tr) = buf.translator.as_deref_mut() else {
+        return true;
+    };
+    send_all_chunks(tx, tr.finish()).await
 }
 
 async fn run_stream_forwarder(
@@ -238,8 +237,8 @@ async fn run_stream_forwarder(
             }
         }
     }
-    if flush_tail {
-        flush_stream_tail(&tx, &mut buf).await;
+    if flush_tail && !flush_stream_tail(&tx, &mut buf).await {
+        client_gone = true;
     }
     if client_gone && buf.terminal_error.is_none() {
         buf.terminal_error = Some(CLIENT_DISCONNECT.to_owned());

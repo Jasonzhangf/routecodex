@@ -410,4 +410,59 @@ mod tests {
             other => panic!("expected StreamingSuccess, got {other:?}"),
         }
     }
+
+    #[tokio::test]
+    async fn translator_tail_flush_disconnect_is_recorded_as_client_disconnect() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        struct TailHeavyTranslator(usize);
+        impl SseLineTranslator for TailHeavyTranslator {
+            fn translate_line(&mut self, line: &str) -> Vec<Vec<u8>> {
+                if line.starts_with("data:") {
+                    self.0 += 1;
+                    vec![format!("TR#{}", self.0).into_bytes()]
+                } else {
+                    Vec::new()
+                }
+            }
+            fn finish(&mut self) -> Vec<Vec<u8>> {
+                (0..64).map(|i| format!("TAIL#{i}").into_bytes()).collect()
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let Ok((mut sock, _)) = listener.accept().await else { return };
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").await;
+            let body = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n";
+            let _ = sock.write_all(format!("{:x}\r\n{body}\r\n0\r\n\r\n", body.len()).as_bytes()).await;
+            let _ = sock.flush().await;
+        });
+        let req = ProviderWireRequest {
+            base_url: format!("http://{addr}"), path: "/v1/chat/completions".to_owned(), api_key: String::new(),
+            auth_scheme: UpstreamAuthScheme::Bearer, body: serde_json::json!({ "model": "m", "stream": true }),
+            timeout_ms: 2000, sse_first_frame_timeout_ms: 1000, headers: Vec::new(),
+        };
+        match execute_streaming_attempt_with_translator(
+            crate::stream_client_tests::tests::mint_test_dispatch_auth("tail_close", "att-10"),
+            req,
+            Box::new(TailHeavyTranslator(0)),
+        ).await {
+            ProviderAttemptOutcome::StreamingSuccess { initial_chunks, rx, settlement_rx, .. } => {
+                let delivered = String::from_utf8_lossy(&initial_chunks.concat()).into_owned();
+                assert!(delivered.contains("TR#1"), "{delivered}");
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                drop(rx);
+                let settlement = tokio::time::timeout(std::time::Duration::from_secs(2), settlement_rx)
+                    .await
+                    .expect("forwarder must settle after tail flush failure")
+                    .expect("settlement delivered");
+                assert_eq!(settlement.terminal_error.as_deref(), Some("CLIENT_DISCONNECT"));
+            }
+            other => panic!("expected StreamingSuccess, got {other:?}"),
+        }
+    }
 }
