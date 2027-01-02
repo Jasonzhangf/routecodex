@@ -2,15 +2,18 @@
 //! SESE 4-chip typed circuit publishing a sealed `ConfigManifest` from raw TOML.
 
 use crate::auth_circuit::{validate_provider_auth, V4ConfigAuthColdPolicy};
-use crate::compiled::{classify_default_pool_source, compile_provider, compile_server, opt_trimmed};
+use crate::compiled::{compile_provider, opt_trimmed};
+use crate::compiled_server::{classify_default_pool_source, compile_server};
 use crate::manifest::{
     ConfigError, ConfigManifest, ConfigParsed, ConfigRawSource, ConfigResourceRegistry,
     ConfigSchemaValidated,
 };
 use crate::schema::{
-    deserialize_raw_toml, effective_base_url, effective_protocol, expand_discovered_secret_keys,
-    extract_provider_meta, merge_external_providers, normalize_auth_entries, resolve_member_ref,
-    RawConfigToml, RawRoutePool, RawServerConfig,
+    deserialize_raw_toml, merge_external_providers, RawConfigToml, RawRoutePool, RawServerConfig,
+};
+use crate::schema_meta::{
+    effective_base_url, effective_protocol, expand_discovered_secret_keys, extract_provider_meta,
+    normalize_auth_entries, resolve_member_ref,
 };
 use crate::tables::{
     parse_entry_protocol, DefaultPoolSource, SelectionStrategy, UpstreamStreamMode,

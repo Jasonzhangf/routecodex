@@ -7,7 +7,10 @@
 
 pub mod chat_settle;
 pub mod client_project;
+mod client_project_dialects;
+mod client_project_responses;
 pub mod content_parts;
+mod content_project;
 pub mod continuation_circuit;
 #[cfg(test)]
 mod depth_tests;
@@ -16,6 +19,8 @@ pub mod relay_codec;
 pub mod relay_emit;
 pub mod request_project;
 pub mod resp_norm;
+mod stream_decode;
+mod stream_encode;
 pub mod stream_translate;
 pub mod tool_harvest;
 

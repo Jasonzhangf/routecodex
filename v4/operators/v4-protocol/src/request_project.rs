@@ -84,7 +84,7 @@ fn project_direct_body(input: &RequestProjectInput) -> Value {
         cmp::ne(input.target_protocol, WireProtocol::GeminiChat),
         is_non_empty_str(&input.model),
     );
-    let _ = body.as_object_mut().map(|obj| {
+    body.as_object_mut().into_iter().for_each(|obj| {
         insert_if_present(
             obj,
             "model",

@@ -4,7 +4,8 @@
 //! Every managed typestate container holds private fields only, omits
 //! `Deserialize` and `Default`, and can only be constructed within `v4-config`.
 
-use crate::compiled::{CompiledProvider, CompiledServer};
+use crate::compiled::CompiledProvider;
+use crate::compiled_server::CompiledServer;
 use crate::schema::RawConfigToml;
 use pipeline_runtime::operators::{cmp, lut};
 use serde::Serialize;

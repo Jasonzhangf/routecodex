@@ -10,7 +10,6 @@ use v4_ontology::l0::{l0_decide_flag_pla, V4L0FlagPlaPolicy};
 pub const PROVIDER_COOLDOWN_LADDER_MS: &[u64] = &[30_000, 60_000, 180_000, 300_000];
 
 /// V3-aligned consecutive upstream error / concurrency-conflict backoff bands.
-// @table:decisions id=v4.decisions.consecutive_error_backoff object=ErrorSettlement
 pub const CONSECUTIVE_ERROR_BACKOFF_TABLE: &[(u32, Option<u32>, u64)] = &[
     (0, Some(0), 0),
     (1, Some(1), 2_000),
@@ -19,7 +18,6 @@ pub const CONSECUTIVE_ERROR_BACKOFF_TABLE: &[(u32, Option<u32>, u64)] = &[
 ];
 
 /// V3-aligned local overload backoff bands used when `wait_until_slot = true`.
-// @table:decisions id=v4.decisions.local_overload_backoff object=ErrorSettlement
 pub const LOCAL_OVERLOAD_BACKOFF_TABLE: &[(u32, Option<u32>, u64)] = &[
     (0, Some(0), 0),
     (1, Some(1), 15_000),

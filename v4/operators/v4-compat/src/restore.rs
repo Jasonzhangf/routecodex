@@ -161,7 +161,9 @@ fn restore_name_field(obj: &mut Map<String, Value>) {
         .get("name")
         .and_then(Value::as_str)
         .map(restore_tool_namespace);
-    let _ = restored.map(|name| obj.insert("name".to_owned(), Value::String(name)));
+    restored.into_iter().for_each(|name| {
+        obj.insert("name".to_owned(), Value::String(name));
+    });
 }
 
 fn restore_namespaced_item(item: Value) -> Value {
@@ -169,14 +171,14 @@ fn restore_namespaced_item(item: Value) -> Value {
         .filter(|obj| is_tool_envelope(obj))
         .map(|obj| {
             let mut next = obj.clone();
-            let nested = next
-                .get_mut("function")
+            let has_fn_obj = next.get("function").is_some_and(Value::is_object);
+            next.get_mut("function")
                 .and_then(Value::as_object_mut)
-                .map(restore_name_field);
-            let _ = nested.or_else(|| {
-                restore_name_field(&mut next);
-                Some(())
-            });
+                .into_iter()
+                .for_each(restore_name_field);
+            mux::gate_opt(logic::not(has_fn_obj), ())
+                .into_iter()
+                .for_each(|()| restore_name_field(&mut next));
             Value::Object(next)
         })
         .unwrap_or(item)
@@ -201,10 +203,10 @@ fn restore_custom_tool_item(item: Value) -> Value {
         let mut next = obj.clone();
         next.insert("type".to_owned(), Value::String("custom_tool_call".to_owned()));
         next.insert("name".to_owned(), Value::String(restore_tool_namespace(raw_name)));
-        let _ = obj
-            .get("arguments")
+        obj.get("arguments")
             .and_then(unwrap_custom_input)
-            .map(|input_val| {
+            .into_iter()
+            .for_each(|input_val| {
                 next.remove("arguments");
                 next.insert("input".to_owned(), input_val);
             });
@@ -218,7 +220,9 @@ fn map_array_field(mut obj: Map<String, Value>, key: &str, f: fn(Value) -> Value
         .get(key)
         .and_then(Value::as_array)
         .map(|items| Value::Array(items.iter().cloned().map(f).collect()));
-    let _ = mapped.map(|val| obj.insert(key.to_owned(), val));
+    mapped.into_iter().for_each(|val| {
+        obj.insert(key.to_owned(), val);
+    });
     obj
 }
 
@@ -232,7 +236,9 @@ fn map_choice_tool_calls(choice: Value, f: fn(Value) -> Value) -> Value {
                 .and_then(Value::as_object)
                 .cloned()
                 .map(|msg| Value::Object(map_array_field(msg, "tool_calls", f)));
-            let _ = mapped_msg.map(|val| obj.insert("message".to_owned(), val));
+            mapped_msg.into_iter().for_each(|val| {
+                obj.insert("message".to_owned(), val);
+            });
             Value::Object(obj)
         })
         .unwrap_or(choice)
@@ -254,7 +260,9 @@ fn rewrite_response_tool_items(body: Value, f: fn(Value) -> Value) -> Value {
                 )
             });
             let mut obj = obj;
-            let _ = mapped_choices.map(|val| obj.insert("choices".to_owned(), val));
+            mapped_choices.into_iter().for_each(|val| {
+                obj.insert("choices".to_owned(), val);
+            });
             Value::Object(obj)
         })
         .unwrap_or(body)

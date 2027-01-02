@@ -65,7 +65,6 @@ pub struct ChipRegistryRow {
 }
 
 impl ChipRegistryRow {
-    #[allow(clippy::too_many_arguments)]
     pub const fn new(
         chip_id: &'static str, tier: &'static str, cold_policy: &'static str,
         in_port: &'static str, out_port: &'static str, effect: &'static str,

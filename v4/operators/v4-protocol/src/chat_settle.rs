@@ -215,7 +215,9 @@ fn step_decide_deliverability(
 }
 
 pub(crate) fn insert_if_present(target: &mut Map<String, Value>, key: &str, value: Option<Value>) {
-    let _ = value.map(|v| target.insert(key.to_owned(), v));
+    value.into_iter().for_each(|v| {
+        target.insert(key.to_owned(), v);
+    });
 }
 
 fn normalize_tool_calls_for_sse(calls: &[Value]) -> Value {
@@ -301,10 +303,10 @@ fn project_sse_frames(input: &RawResponseInput) -> Vec<SseFrame> {
             "finish_reason": finish_reason,
         }]
     });
-    let _ = body.get("usage").cloned().map(|usage| {
-        finish_chunk
-            .as_object_mut()
-            .map(|obj| obj.insert("usage".to_owned(), usage))
+    let () = body.get("usage").cloned().map_or((), |usage| {
+        let () = finish_chunk.as_object_mut().map_or((), |obj| {
+            obj.insert("usage".to_owned(), usage);
+        });
     });
 
     vec![

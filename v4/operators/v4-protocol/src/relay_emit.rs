@@ -63,14 +63,14 @@ pub(crate) fn emit_responses(req: &CanonicalReq) -> Value {
         .flat_map(|m| {
             let is_tool = cmp::eq(m.role.as_str(), "tool");
             let mut items: Vec<Value> = Vec::new();
-            let _ = mux::gate_opt(is_tool, ()).map(|_| {
+            mux::gate_opt(is_tool, ()).into_iter().for_each(|()| {
                 items.push(json!({
                     "type": "function_call_output",
                     "call_id": m.tool_call_id.as_deref().unwrap_or("call_0"),
                     "output": m.text
                 }));
             });
-            let _ = mux::gate_opt(logic::not(is_tool), ()).map(|_| {
+            mux::gate_opt(logic::not(is_tool), ()).into_iter().for_each(|()| {
                 let has_img = parts_contain_image(&m.parts);
                 let content = mux::mux2_lazy(
                     has_img,
@@ -79,7 +79,7 @@ pub(crate) fn emit_responses(req: &CanonicalReq) -> Value {
                     |_| vec![json!({ "type": "input_text", "text": m.text })],
                 );
                 let show_msg = logic::or3(has_img, is_non_empty_str(&m.text), m.tool_calls.is_empty());
-                let _ = mux::gate_opt(show_msg, ()).map(|_| {
+                mux::gate_opt(show_msg, ()).into_iter().for_each(|()| {
                     items.push(json!({ "role": m.role, "content": content }));
                 });
                 items.extend(m.tool_calls.iter().map(|tc| {
@@ -135,12 +135,16 @@ pub(crate) fn emit_anthropic(req: &CanonicalReq) -> Value {
                 })
                 .into_iter()
                 .collect();
-            let _ = mux::gate_opt(logic::not(is_tool), ()).map(|_| {
+            mux::gate_opt(logic::not(is_tool), ()).into_iter().for_each(|()| {
                 let has_img = parts_contain_image(&m.parts);
-                let _ = mux::gate_opt(has_img, ())
-                    .map(|_| blocks.extend(project_parts(&m.parts, WireProtocol::AnthropicMessages)));
-                let _ = mux::gate_opt(logic::and(logic::not(has_img), is_non_empty_str(&m.text)), ())
-                    .map(|_| blocks.push(json!({ "type": "text", "text": m.text })));
+                mux::gate_opt(has_img, ()).into_iter().for_each(|()| {
+                    blocks.extend(project_parts(&m.parts, WireProtocol::AnthropicMessages));
+                });
+                mux::gate_opt(logic::and(logic::not(has_img), is_non_empty_str(&m.text)), ())
+                    .into_iter()
+                    .for_each(|()| {
+                        blocks.push(json!({ "type": "text", "text": m.text }));
+                    });
                 blocks.extend(m.tool_calls.iter().map(|tc| {
                     let fn_obj = tc.get("function").unwrap_or(tc);
                     json!({
@@ -195,12 +199,16 @@ pub(crate) fn emit_gemini(req: &CanonicalReq) -> Value {
                 })
                 .into_iter()
                 .collect();
-            let _ = mux::gate_opt(logic::not(is_tool), ()).map(|_| {
+            mux::gate_opt(logic::not(is_tool), ()).into_iter().for_each(|()| {
                 let has_img = parts_contain_image(&m.parts);
-                let _ = mux::gate_opt(has_img, ())
-                    .map(|_| parts.extend(project_parts(&m.parts, WireProtocol::GeminiChat)));
-                let _ = mux::gate_opt(logic::and(logic::not(has_img), is_non_empty_str(&m.text)), ())
-                    .map(|_| parts.push(json!({ "text": m.text })));
+                mux::gate_opt(has_img, ()).into_iter().for_each(|()| {
+                    parts.extend(project_parts(&m.parts, WireProtocol::GeminiChat));
+                });
+                mux::gate_opt(logic::and(logic::not(has_img), is_non_empty_str(&m.text)), ())
+                    .into_iter()
+                    .for_each(|()| {
+                        parts.push(json!({ "text": m.text }));
+                    });
                 parts.extend(m.tool_calls.iter().map(|tc| {
                     let fn_obj = tc.get("function").unwrap_or(tc);
                     json!({

@@ -51,8 +51,8 @@ where
 {
     let (_, event) = lut::lookup_unique(event_map, |(candidate, _)| cmp::eq(*candidate, verdict.value))
         .map_err(str::to_owned)?;
-    let _ = l0_fsm_transition(cold, SealedState::<S>::init(), *event)?;
-    Ok(verdict)
+    l0_fsm_transition(cold, SealedState::<S>::init(), *event)
+        .map(|(_next_state, _action)| verdict)
 }
 
 /// Cold policy supplying a static boolean PLA truth table.

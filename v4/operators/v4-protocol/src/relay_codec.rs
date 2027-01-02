@@ -197,13 +197,17 @@ fn norm_anthropic_msg(msg: &Value) -> CanonicalMsg {
             arr.iter().fold(Vec::new(), |mut acc, b| {
                 let btype = b.get("type").and_then(Value::as_str).unwrap_or("text");
                 let is_tr = cmp::eq(btype, "tool_result");
-                let _ = mux::gate_opt(is_tr, ()).map(|_| {
+                mux::gate_opt(is_tr, ()).into_iter().for_each(|()| {
                     let tr_text = extract_text_from_parts(b.get("content"));
-                    let _ = mux::gate_opt(is_non_empty_str(&tr_text), ())
-                        .map(|_| acc.push(CanonicalPart::text(tr_text)));
+                    let () = mux::gate_opt(is_non_empty_str(&tr_text), ()).map_or((), |()| {
+                        acc.push(CanonicalPart::text(tr_text));
+                    });
                 });
-                let _ = mux::gate_opt(logic::not(logic::or(is_tr, cmp::eq(btype, "tool_use"))), ())
-                    .map(|_| acc.extend(parse_canonical_parts(Some(&Value::Array(vec![b.clone()])))));
+                mux::gate_opt(logic::not(logic::or(is_tr, cmp::eq(btype, "tool_use"))), ())
+                    .into_iter()
+                    .for_each(|()| {
+                        acc.extend(parse_canonical_parts(Some(&Value::Array(vec![b.clone()]))));
+                    });
                 acc
             })
         })
@@ -278,7 +282,7 @@ fn norm_gemini(body: &Value, model: &str) -> CanonicalReq {
                             ps.iter().enumerate().fold(
                                 (Vec::new(), None::<(String, String)>),
                                 |(mut calls, resp_acc), (idx, p)| {
-                                    let _ = p.get("functionCall").map(|fc| {
+                                    p.get("functionCall").into_iter().for_each(|fc| {
                                         let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
                                         calls.push(json!({
                                             "id": format!("call_gemini_{idx}"),
@@ -292,9 +296,9 @@ fn norm_gemini(body: &Value, model: &str) -> CanonicalReq {
                             )
                         })
                         .unwrap_or_default();
-                    let _ = tool_resp
-                        .as_ref()
-                        .map(|(_, rtxt)| parts.push(CanonicalPart::text(rtxt.clone())));
+                    tool_resp.as_ref().into_iter().for_each(|(_, rtxt)| {
+                        parts.push(CanonicalPart::text(rtxt.clone()));
+                    });
                     let text = join_canonical_text(&parts);
                     let has_resp = cmp::is_some(&tool_resp);
                     let base_role = mux::mux2(cmp::eq(raw_role, "model"), "assistant", raw_role);
