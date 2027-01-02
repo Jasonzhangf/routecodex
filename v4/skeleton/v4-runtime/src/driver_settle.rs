@@ -35,9 +35,9 @@ use super::driver_pipe::{
     empty_502_facts, is_incomplete_body, transport_facts, upstream_http_facts, LogRecordSpec,
 };
 use super::{
-    abort_outcome, apply_failure_cooldown, apply_health_event, apply_recovery_directive,
-    clear_pin_if_matches, commit_and_finish_exec, log_event, maybe_local_overload_sleep,
-    recover_or_abort, retry_route, sleep_if_budget, store_continuation_snapshot, DriverOutcome,
+    apply_failure_cooldown, apply_health_event, apply_recovery_directive, clear_pin_if_matches,
+    commit_and_finish_exec, log_event, maybe_local_overload_sleep, recover_or_abort, retry_route,
+    sleep_if_budget, store_continuation_snapshot, DriverOutcome,
 };
 
 enum ResponsePipeOutcome {
@@ -217,7 +217,8 @@ fn handle_buffered_success(
         }
         ResponsePipeOutcome::Fatal(reason) => {
             ctx.capture(meta.provider_id.as_str(), &meta.effective_model, 502, &reason, &meta.attempt_body, &reason);
-            OutcomeFlow::Step(AttemptStep::Return(abort_outcome(exec_state, reason)))
+            ctx.emit("failed", meta.provider_id.as_str(), &meta.effective_model, &meta.key_alias, ctx.want_stream, 502, None, Some(&reason));
+            OutcomeFlow::Adjudicate(exec_state, empty_502_facts(meta.has_remaining, meta.provider_id))
         }
     }
 }
@@ -233,7 +234,8 @@ async fn try_sibling_key_retry(
     let has_sib = prov_cfg.is_some_and(|c| {
         provider_has_healthy_sibling_key(c, &meta.provider_id, &meta.key_alias, &ctx.state.health_store)
     });
-    if !disp.prefer_sibling_key || !has_sib || loop_state.sibling_retries >= 3 {
+    let max_siblings = prov_cfg.map_or(0, |c| c.auth_entries().len().saturating_sub(1)) as u32;
+    if !disp.prefer_sibling_key || !has_sib || loop_state.sibling_retries >= max_siblings {
         return Err(exec_state);
     }
     loop_state.sibling_retries += 1;
