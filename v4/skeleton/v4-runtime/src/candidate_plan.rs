@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use pipeline_runtime::operators::{cmp, logic, lut, mux};
-use v4_config::{CompiledInterface, CompiledProvider, CompiledServer, UpstreamStreamMode};
+use v4_config::{CompiledInterface, CompiledProvider, CompiledServer, ConfigManifest, UpstreamStreamMode};
 use v4_ontology::sealed::ProviderId;
 use v4_protocol::WireProtocol;
 use v4_router::{CandidateSpec, ProviderHealthEvent, ProviderHealthState};
@@ -362,6 +362,26 @@ pub fn resolve_effective_target(
         iface_name.and_then(|name| provider_cfg.interface(name)),
         default_timeout_ms,
     )
+}
+
+/// Compute total request deadline covering server residence timeout and any
+/// longer explicit provider timeout (e.g. 900s local models) in the route pools.
+pub fn effective_request_deadline_ms(
+    manifest: &ConfigManifest,
+    server: &CompiledServer,
+    ordered_pools: &[String],
+) -> u64 {
+    let base = effective_residence_timeout_ms(server);
+    let max_provider = ordered_pools.iter().fold(0u64, |acc, pool_name| {
+        server.pool_tiers(pool_name).map_or(acc, |tiers| {
+            tiers.iter().flat_map(|tier| tier.iter()).fold(acc, |best, member| {
+                manifest
+                    .provider(member.provider_id())
+                    .map_or(best, |cfg| best.max(cfg.timeout_ms()))
+            })
+        })
+    });
+    base.max(max_provider)
 }
 
 /// Pick the FSM success event matching the provider's current health state.
