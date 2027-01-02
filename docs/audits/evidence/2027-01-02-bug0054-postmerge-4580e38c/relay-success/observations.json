@@ -1,0 +1,27 @@
+{
+  "client": [
+    {
+      "stream": true,
+      "status": 200,
+      "body": "data: {\"choices\":[{\"delta\":{\"content\":\"probe\",\"role\":\"assistant\"},\"finish_reason\":null,\"index\":0}],\"id\":\"resp_v4_stream\",\"model\":\"m1\",\"object\":\"chat.completion.chunk\"}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\",\"index\":0}],\"id\":\"resp-relay\",\"model\":\"m1\",\"object\":\"chat.completion.chunk\"}\n\ndata: {\"choices\":[],\"id\":\"resp-relay\",\"model\":\"m1\",\"object\":\"chat.completion.chunk\",\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}\n\ndata: [DONE]\n\n",
+      "elapsed_ms": 4
+    }
+  ],
+  "upstream_requests": [
+    {
+      "input": [
+        {
+          "content": [
+            {
+              "text": "probe",
+              "type": "input_text"
+            }
+          ],
+          "role": "user"
+        }
+      ],
+      "model": "m1",
+      "stream": true
+    }
+  ]
+}

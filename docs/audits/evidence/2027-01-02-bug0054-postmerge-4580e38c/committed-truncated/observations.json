@@ -1,0 +1,17 @@
+{
+  "client": [
+    {
+      "stream": true,
+      "status": 200,
+      "body": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"probe\"}\n\nevent: response.failed\ndata: {\"response\":{\"error\":{\"code\":\"upstream_stream_interrupted\",\"message\":\"error decoding response body\",\"type\":\"server_error\"},\"status\":\"failed\"},\"type\":\"response.failed\"}\n\n",
+      "elapsed_ms": 3
+    }
+  ],
+  "upstream_requests": [
+    {
+      "input": "probe",
+      "model": "m1",
+      "stream": true
+    }
+  ]
+}
