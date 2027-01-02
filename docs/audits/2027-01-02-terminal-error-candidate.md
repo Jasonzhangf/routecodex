@@ -80,3 +80,13 @@ Independent review of `0b0d27fa09` returned REWORK_REQUIRED with three items, al
 
 Final candidate also re-ran all public fixture modes on the rebuilt binary with exit 0: `error`, `truncated`, `committed-error`, `coalesced-error`, `native-failure`, `mixed-newline`, and `stream=false` (`final3-*.log` / `.rc`). The base candidate `b8f7bcb291` remains the recorded first-round red; `0b0d27fa09` is the reworked commit plus these final deltas. No ledger, install, restart or live-provider change is included in this branch.
 
+## Pre-merge verification on main 8aecd794a6
+
+Branch merged `origin/main` (`8aecd794a6`, docs-only #1140) into the candidate. The merge commit has the identical tree hash to the reviewed rebase (`60318b18...`), so no product diff was altered by integration. Pre-merge minimum acceptance on that tree, raw receipts in the same evidence directory:
+
+- build `cargo build --manifest-path v4/Cargo.toml --bin rccv4` exit 0 (`build-control/premerge-build.log`)
+- `premerge-workspace.log` / `.rc` 0; `premerge-ast.log` / `.rc` 0; `premerge-appsdk-v4.log` / `.rc` 0; `premerge-appsdk-root.log` / `.rc` 0; `premerge-standard.log` / `.rc` 0; `premerge-audit.log` / `.rc` 0; `premerge-chip.log` / `.rc` 0; `premerge-public.log` / `.rc` 0
+- public fixture modes `premerge-{error,truncated,committed-error,coalesced-error,native-failure,mixed-newline,buffered}.log` / `.rc` all exit 0.
+
+Still no install, production restart, ledger write or live-provider probe.
+
