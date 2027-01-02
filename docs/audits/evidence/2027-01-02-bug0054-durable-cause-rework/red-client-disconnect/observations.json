@@ -1,0 +1,18 @@
+{
+  "client": [
+    {
+      "stream": true,
+      "status": 200,
+      "body": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"probe\"}\n\n",
+      "transport": "client-closed-after-delta",
+      "elapsed_ms": 3
+    }
+  ],
+  "upstream_requests": [
+    {
+      "input": "probe",
+      "model": "m1",
+      "stream": true
+    }
+  ]
+}

@@ -43,6 +43,14 @@ pub struct StreamUsageSummary {
     pub total_tokens: Option<u64>,
 }
 
+/// Final state of an incremental SSE stream: usage metadata plus the explicit
+/// upstream terminal error message when the stream ended in a failure event.
+#[derive(Debug, Clone, Default)]
+pub struct StreamSettlement {
+    pub usage: StreamUsageSummary,
+    pub terminal_error: Option<String>,
+}
+
 /// Outcome of one upstream provider HTTP attempt (buffered or incremental SSE).
 #[derive(Debug)]
 pub enum ProviderAttemptOutcome {
@@ -56,7 +64,7 @@ pub enum ProviderAttemptOutcome {
         status: u16,
         initial_chunks: Vec<Vec<u8>>,
         rx: tokio::sync::mpsc::Receiver<Result<Vec<u8>, std::io::Error>>,
-        usage_rx: tokio::sync::oneshot::Receiver<StreamUsageSummary>,
+        settlement_rx: tokio::sync::oneshot::Receiver<StreamSettlement>,
     },
     UpstreamHttpError {
         status: u16,

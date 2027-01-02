@@ -5,7 +5,7 @@
 use crate::http_client::{
     advance_attempt, buffer_response_text, build_and_prepare_attempt, fail_http_error,
     fail_transport, is_sse_response, parse_non_sse_json, release_attempt, succeed_buffered,
-    ProviderAttemptOutcome, ProviderWireRequest, StreamUsageSummary,
+    ProviderAttemptOutcome, ProviderWireRequest, StreamSettlement,
 };
 use crate::sse_fold::fold_sse_to_completion_json;
 use crate::stream_observe::{
@@ -24,6 +24,9 @@ pub use crate::stream_observe::{
 };
 
 const STREAM_CHANNEL_CAPACITY: usize = 32;
+
+/// Typed terminal cause recorded when the downstream client abandons a committed stream.
+const CLIENT_DISCONNECT: &str = "CLIENT_DISCONNECT";
 
 fn next_frame_end(pending: &[u8]) -> Option<usize> {
     let end = |pat: &[u8]| pending.windows(pat.len()).position(|w| w == pat).map(|p| p + pat.len());
@@ -49,6 +52,7 @@ struct PreCommitBuffer {
     pending: Vec<u8>,
     current_event: Option<String>,
     usage_acc: StreamUsageAccumulator,
+    terminal_error: Option<String>,
     translator: Option<Box<dyn SseLineTranslator>>,
     is_responses_output: bool,
 }
@@ -57,8 +61,8 @@ impl PreCommitBuffer {
     fn new(stream: ByteStream, translator: Option<Box<dyn SseLineTranslator>>, is_responses_output: bool) -> Self {
         Self {
             stream, raw_chunks: Vec::new(), translated_initial: Vec::new(), pending: Vec::new(),
-            current_event: None, usage_acc: StreamUsageAccumulator::default(), translator,
-            is_responses_output,
+            current_event: None, usage_acc: StreamUsageAccumulator::default(), terminal_error: None,
+            translator, is_responses_output,
         }
     }
 }
@@ -159,8 +163,10 @@ async fn forward_one_chunk(
         let mut lines = frame.clone();
         let mut out_chunks = Vec::new();
         let scan = scan_complete_sse_lines(&mut lines, &mut buf.current_event, &mut buf.usage_acc, buf.translator.as_mut(), &mut out_chunks);
+        if buf.terminal_error.is_none() {
+            buf.terminal_error = scan.terminal_error.clone();
+        }
         if scan.terminal_error.is_some() && buf.is_responses_output {
-            eprintln!("v4-transport post-commit SSE terminal error: {:?}", scan.terminal_error);
             send_all_chunks(tx, vec![post_commit_terminal_frame(&frame, &scan.terminal_error.unwrap_or_default())]).await;
             return false;
         }
@@ -172,21 +178,13 @@ async fn forward_one_chunk(
     true
 }
 
-async fn report_stream_read_error(tx: &ChunkSender, is_responses: bool, err: reqwest::Error) {
-    eprintln!("v4-transport post-commit stream read error: {err}");
-    let frame = format_post_commit_sse_error_frame(is_responses, &err.to_string());
-    if let Err(send_err) = tx.send(Ok(frame)).await {
-        eprintln!("v4-transport stream error delivery dropped: {send_err}");
-    }
-}
-
 async fn flush_tail_text(tx: &ChunkSender, buf: &mut PreCommitBuffer) -> bool {
     let Ok(tail) = std::str::from_utf8(&buf.pending) else {
         return true;
     };
     let scan = observe_sse_line_scan(&mut buf.current_event, Some(&mut buf.usage_acc), tail);
     if let Some(err_msg) = scan.terminal_error {
-        eprintln!("v4-transport tail SSE terminal error: {err_msg}");
+        buf.terminal_error = Some(err_msg);
     }
     let Some(tr) = buf.translator.as_deref_mut() else {
         return true;
@@ -194,53 +192,59 @@ async fn flush_tail_text(tx: &ChunkSender, buf: &mut PreCommitBuffer) -> bool {
     send_all_chunks(tx, tr.translate_line(tail)).await
 }
 
-async fn flush_stream_tail(tx: &ChunkSender, buf: &mut PreCommitBuffer) {
+async fn flush_stream_tail(tx: &ChunkSender, buf: &mut PreCommitBuffer) -> bool {
     if tx.is_closed() || !flush_tail_text(tx, buf).await {
-        return;
+        return false;
     }
-    if let Some(tr) = buf.translator.as_deref_mut() {
-        if !send_all_chunks(tx, tr.finish()).await {
-            eprintln!("v4-transport translator finish chunk dropped on client close");
-        }
-    }
+    let Some(tr) = buf.translator.as_deref_mut() else {
+        return true;
+    };
+    send_all_chunks(tx, tr.finish()).await
 }
 
 async fn run_stream_forwarder(
     tx: ChunkSender,
-    usage_tx: oneshot::Sender<StreamUsageSummary>,
+    settlement_tx: oneshot::Sender<StreamSettlement>,
     state_ok: SealedState<ProviderAttemptState>,
     mut buf: PreCommitBuffer,
 ) {
     let mut flush_tail = true;
+    let mut client_gone = false;
     loop {
         let next_item = tokio::select! {
             biased;
-            () = tx.closed() => break,
+            () = tx.closed() => {
+                client_gone = true;
+                break;
+            }
             item = buf.stream.next() => item,
         };
         let Some(chunk_res) = next_item else { break };
         match chunk_res {
             Ok(bytes) => {
                 if !forward_one_chunk(&tx, &mut buf, bytes).await {
+                    client_gone = tx.is_closed();
                     flush_tail = false;
                     break;
                 }
             }
             Err(err) => {
+                buf.terminal_error.get_or_insert_with(|| format!("UPSTREAM_STREAM_READ_ERROR: {err}"));
                 flush_tail = false;
-                report_stream_read_error(&tx, buf.is_responses_output, err).await;
+                let frame = format_post_commit_sse_error_frame(buf.is_responses_output, &err.to_string());
+                client_gone = tx.send(Ok(frame)).await.is_err();
                 break;
             }
         }
     }
-    if flush_tail {
-        flush_stream_tail(&tx, &mut buf).await;
+    if flush_tail && !flush_stream_tail(&tx, &mut buf).await {
+        client_gone = true;
     }
-    if !usage_tx.is_closed() {
-        if let Err(unsent) = usage_tx.send(buf.usage_acc.finish()) {
-            eprintln!("v4-transport usage summary dropped after close: finish={:?}", unsent.finish_reason);
-        }
+    if client_gone && buf.terminal_error.is_none() {
+        buf.terminal_error = Some(CLIENT_DISCONNECT.to_owned());
     }
+    let settlement = StreamSettlement { usage: buf.usage_acc.finish(), terminal_error: buf.terminal_error.clone() };
+    let _ = settlement_tx.send(settlement);
     release_attempt(state_ok);
 }
 
@@ -259,13 +263,13 @@ fn commit_streaming_outcome(
         std::mem::take(&mut buf.raw_chunks)
     };
     let (tx, rx) = mpsc::channel(STREAM_CHANNEL_CAPACITY);
-    let (usage_tx, usage_rx) = oneshot::channel();
-    tokio::spawn(run_stream_forwarder(tx, usage_tx, state_ok, buf));
+    let (settlement_tx, settlement_rx) = oneshot::channel();
+    tokio::spawn(run_stream_forwarder(tx, settlement_tx, state_ok, buf));
     ProviderAttemptOutcome::StreamingSuccess {
         status,
         initial_chunks,
         rx,
-        usage_rx,
+        settlement_rx,
     }
 }
 

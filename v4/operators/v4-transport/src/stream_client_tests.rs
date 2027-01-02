@@ -1,6 +1,6 @@
 // @chip:circuit-pure
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::*;
 
     #[test]
@@ -282,7 +282,7 @@ mod tests {
         );
     }
 
-    fn mint_test_dispatch_auth(provider: &str, attempt: &str) -> DispatchAuth {
+    pub(crate) fn mint_test_dispatch_auth(provider: &str, attempt: &str) -> DispatchAuth {
         use v4_ontology::sealed::{issue_dispatch_auth, AttemptId, ProviderId, SealedState};
         use v4_ontology::states::{
             ActiveKeySlotEvent, ActiveKeySlotState, ACTIVE_KEY_SLOT_TRANSITIONS,
@@ -445,12 +445,14 @@ mod tests {
         };
         let outcome = execute_streaming_attempt(auth, req).await;
         match outcome {
-            ProviderAttemptOutcome::StreamingSuccess { rx, usage_rx, .. } => {
+            ProviderAttemptOutcome::StreamingSuccess { rx, settlement_rx, .. } => {
                 let started = std::time::Instant::now();
                 drop(rx);
-                let _ = tokio::time::timeout(std::time::Duration::from_millis(500), usage_rx)
+                let settlement = tokio::time::timeout(std::time::Duration::from_millis(500), settlement_rx)
                     .await
-                    .expect("background task must exit promptly when client drops rx");
+                    .expect("background task must exit promptly when client drops rx")
+                    .expect("settlement delivered on client disconnect");
+                assert_eq!(settlement.terminal_error.as_deref(), Some("CLIENT_DISCONNECT"));
                 assert!(started.elapsed() < std::time::Duration::from_millis(500));
             }
             other => panic!("expected StreamingSuccess, got {other:?}"),
@@ -543,7 +545,7 @@ mod tests {
                 headers: Vec::new(),
             };
             match execute_streaming_attempt(auth, req).await {
-                ProviderAttemptOutcome::StreamingSuccess { initial_chunks, mut rx, .. } => {
+                ProviderAttemptOutcome::StreamingSuccess { initial_chunks, mut rx, settlement_rx, .. } => {
                     let mut all = String::new();
                     for c in initial_chunks { all.push_str(&String::from_utf8_lossy(&c)); }
                     while let Some(item) = rx.recv().await {
@@ -553,6 +555,9 @@ mod tests {
                     assert!(all.contains(expected_event), "path={path} body={all}");
                     assert!(all.contains("upstream_stream_interrupted"), "path={path} body={all}");
                     assert!(!all.contains("response.completed"), "path={path} body={all}");
+                    let settlement = settlement_rx.await.expect("settlement after read error");
+                    let cause = settlement.terminal_error.expect("read error carried as typed cause");
+                    assert!(cause.starts_with("UPSTREAM_STREAM_READ_ERROR"), "path={path} cause={cause}");
                 }
                 other => panic!("expected StreamingSuccess, got {other:?}"),
             }

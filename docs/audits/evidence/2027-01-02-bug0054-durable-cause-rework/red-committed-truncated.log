@@ -1,0 +1,9 @@
+Traceback (most recent call last):
+  File "/Volumes/extension/playground/routecodex/bug0054-typed-cause-20270102/v4/.agents/skills/verify-routecodex-v4/scripts/verify_sse_failure.py", line 240, in <module>
+    main()
+    ~~~~^^
+  File "/Volumes/extension/playground/routecodex/bug0054-typed-cause-20270102/v4/.agents/skills/verify-routecodex-v4/scripts/verify_sse_failure.py", line 190, in main
+    assert row["event"] == "failed", row
+           ^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: {'endpoint': '/v1/responses', 'entry_protocol': 'openai-responses', 'event': 'completed', 'key_alias': '', 'latency_ms': 1, 'port': 58027, 'req_seq': 1, 'route_pool': 'default', 'server_id': 'test', 'status': 200, 'stream': True, 'target_model': 'm1', 'target_provider': 'synthetic', 'ts': 1798886634594}
+rc=1
