@@ -11,6 +11,7 @@ use pipeline_runtime::ontology::CompositeChip;
 use serde_json::Value;
 use uuid::Uuid;
 use v4_config::CompiledProvider;
+use v4_error::resolve_slot_backoff_ms;
 use v4_ontology::sealed::{AttemptId, DispatchAuth, ProviderId, SealedState};
 use v4_ontology::states::{RequestExecutionEvent, RequestExecutionState};
 use v4_protocol::{StreamTranslator, WireProtocol};
@@ -70,18 +71,15 @@ pub(super) struct LoopState {
     pub refill_count: u8,
     pub conflict_streak: u32,
     pub sibling_retries: u32,
+    pub slot_wait_attempt: u32,
     pub last_failed_provider: Option<ProviderId>,
 }
 
 impl LoopState {
     pub fn new() -> Self {
         Self {
-            excluded_providers: Vec::new(),
-            failed_models: Vec::new(),
-            model_overrides: HashMap::new(),
-            refill_count: 0,
-            conflict_streak: 0,
-            sibling_retries: 0,
+            excluded_providers: Vec::new(), failed_models: Vec::new(), model_overrides: HashMap::new(),
+            refill_count: 0, conflict_streak: 0, sibling_retries: 0, slot_wait_attempt: 0,
             last_failed_provider: None,
         }
     }
@@ -206,57 +204,42 @@ fn prepare_provider_attempt(
     Ok(PreparedAttempt { meta, direct_stream, relay_stream, commit_on_sse_headers, wire_req, auth: dispatch.auth })
 }
 
-async fn wait_all_saturated_slot(ctx: &RequestCtx, cfg: &CompiledProvider, actx: &AttemptContext, excluded: &[ProviderId]) -> bool {
-    let ws = Instant::now();
-    let rem = ctx.request_deadline.saturating_duration_since(tokio::time::Instant::now()).as_millis() as u64;
-    let budget = cfg.concurrency().acquire_timeout_ms().min(rem);
-    while (ws.elapsed().as_millis() as u64) < budget {
-        let left = budget.saturating_sub(ws.elapsed().as_millis() as u64);
-        ctx.state.slot_store.wait_for_any_slot_release(Duration::from_millis(left)).await;
+async fn wait_all_saturated_slot(ctx: &RequestCtx, cfg: &CompiledProvider, actx: &AttemptContext, excluded: &[ProviderId]) {
+    let ticket = ctx.state.slot_store.enqueue_pool_waiter(&ctx.primary_pool);
+    let mut attempt: u32 = 0;
+    loop {
+        ctx.state.slot_store.wait_until_fifo_head(&ticket).await;
+        let notified = ctx.state.slot_store.slot_released_notified();
+        tokio::pin!(notified);
         let fresh = ctx.state.slot_store.saturated_keys_for_manifest(&ctx.state.manifest);
-        let (_, _, still_all_sat) = plan_attempt_candidates_with_saturation(
-            &actx.tiers, excluded, &fresh, ctx.requires_vision, actx.pinned.as_ref(),
-        );
-        if !still_all_sat {
-            return true;
+        let (_, _, still_all_sat) = plan_attempt_candidates_with_saturation(&actx.tiers, excluded, &fresh, ctx.requires_vision, actx.pinned.as_ref());
+        if !still_all_sat { return; }
+        attempt = attempt.saturating_add(1);
+        let wait_ms = resolve_slot_backoff_ms(attempt, cfg.concurrency().backoff_ladder_ms());
+        tokio::select! {
+            _ = notified => {}
+            _ = tokio::time::sleep(Duration::from_millis(wait_ms)) => {}
         }
     }
-    false
 }
 
-enum SlotAcquireStep {
-    Acquired(Option<SlotLeaseGuard>),
-    RetryFast,
-    Busy(&'static str),
-}
+enum SlotAcquireStep { Acquired(Option<SlotLeaseGuard>), RetryFast, Busy(&'static str) }
 
 async fn acquire_attempt_slot(
-    ctx: &RequestCtx,
-    meta: &PreparedAttemptMeta,
-    actx: &AttemptContext,
-    excluded: &[ProviderId],
+    ctx: &RequestCtx, slot_wait_attempt: &mut u32, meta: &PreparedAttemptMeta, actx: &AttemptContext, excluded: &[ProviderId],
 ) -> SlotAcquireStep {
-    let allow_wait = actx.all_saturated
-        || !has_unsaturated_remaining_after(&actx.tiers, excluded, &actx.saturated, &meta.provider_id);
-    let Some(cfg) = ctx.state.manifest.provider(&meta.provider_id) else {
-        return SlotAcquireStep::Acquired(None);
-    };
-    if actx.all_saturated && !cfg.concurrency().wait_until_slot() {
-        return if wait_all_saturated_slot(ctx, cfg, actx, excluded).await {
-            SlotAcquireStep::RetryFast
-        } else {
-            SlotAcquireStep::Busy("CONCURRENCY_SLOT_BUSY")
-        };
+    let allow_wait = actx.all_saturated || !has_unsaturated_remaining_after(&actx.tiers, excluded, &actx.saturated, &meta.provider_id);
+    let Some(cfg) = ctx.state.manifest.provider(&meta.provider_id) else { return SlotAcquireStep::Acquired(None); };
+    if actx.all_saturated && meta.has_remaining && !cfg.concurrency().wait_until_slot() {
+        wait_all_saturated_slot(ctx, cfg, actx, excluded).await;
+        return SlotAcquireStep::RetryFast;
     }
-    match acquire_provider_slot_for_key(
-        &ctx.state.slot_store, cfg, &meta.provider_id, &meta.key_alias, allow_wait, Some(ctx.request_deadline),
-    ).await {
-        Ok(guard) => SlotAcquireStep::Acquired(guard),
+    match acquire_provider_slot_for_key(&ctx.state.slot_store, cfg, &meta.provider_id, &meta.key_alias, allow_wait, Some(ctx.request_deadline)).await {
+        Ok(guard) => { *slot_wait_attempt = 0; SlotAcquireStep::Acquired(guard) }
         Err("CONCURRENCY_SLOT_BUSY_FAST") => {
-            if tokio::time::Instant::now() >= ctx.request_deadline {
-                return SlotAcquireStep::Busy("CONCURRENCY_SLOT_BUSY");
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            *slot_wait_attempt = slot_wait_attempt.saturating_add(1);
+            let wait_ms = resolve_slot_backoff_ms(*slot_wait_attempt, cfg.concurrency().backoff_ladder_ms());
+            ctx.state.slot_store.wait_for_any_slot_release(Duration::from_millis(wait_ms)).await;
             SlotAcquireStep::RetryFast
         }
         Err(code) => SlotAcquireStep::Busy(code),
@@ -377,7 +360,7 @@ pub(super) async fn run_single_attempt(
         Err(err_info) => return handle_prepare_failure(ctx, loop_state, &actx.tiers, exec_state, err_info),
     };
     let is_strm = prepared.direct_stream || prepared.relay_stream || ctx.want_stream;
-    let slot_guard = match acquire_attempt_slot(ctx, &prepared.meta, &actx, &loop_state.excluded_providers).await {
+    let slot_guard = match acquire_attempt_slot(ctx, &mut loop_state.slot_wait_attempt, &prepared.meta, &actx, &loop_state.excluded_providers).await {
         SlotAcquireStep::Acquired(g) => g,
         SlotAcquireStep::RetryFast => {
             return match retry_route(exec_state) { Ok(n) => AttemptStep::Retry(n), Err(o) => AttemptStep::Return(o) };

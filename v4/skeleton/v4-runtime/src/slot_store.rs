@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use pipeline_runtime::ontology::CompositeChip;
 use tokio::sync::Notify;
 use v4_config::{CompiledProvider, ConfigManifest};
-use v4_error::resolve_local_overload_backoff_ms;
+use v4_error::{resolve_local_overload_backoff_ms, SLOT_CONTENTION_BACKOFF_MS};
 use v4_ontology::sealed::ProviderId;
 use v4_router::{
     v4_router_concurrency_admit_circuit, ConcurrencyAdmitInput, ConcurrencyAdmitOutcome,
@@ -29,7 +29,7 @@ struct LocalOverloadState {
 #[derive(Default)]
 struct SlotInner {
     leases: HashMap<SlotKey, Vec<(u64, Instant)>>,
-    fifo_queues: HashMap<SlotKey, VecDeque<u64>>,
+    fifo_queues: HashMap<String, VecDeque<u64>>,
     local_overload: HashMap<SlotKey, LocalOverloadState>,
 }
 
@@ -81,7 +81,7 @@ impl Drop for SlotLeaseGuard {
 pub struct FifoWaiterTicket {
     inner: Arc<Mutex<SlotInner>>,
     fifo_changed: Arc<Notify>,
-    key: SlotKey,
+    key: String,
     ticket_id: u64,
 }
 
@@ -107,22 +107,21 @@ fn reclaim_stale(list: &mut Vec<(u64, Instant)>, stale_lease_ms: u64, now: Insta
     list.retain(|(_, leased_at)| now.saturating_duration_since(*leased_at) < max_age);
 }
 
-fn slot_key(pid: &ProviderId, key_alias: &str) -> SlotKey {
-    (pid.clone(), key_alias.to_owned())
-}
+fn slot_key(pid: &ProviderId, key_alias: &str) -> SlotKey { (pid.clone(), key_alias.to_owned()) }
+fn fifo_slot_key(pid: &ProviderId, key_alias: &str) -> String { format!("k:{}:{key_alias}", pid.as_str()) }
+fn fifo_pool_key(pool: &str) -> String { format!("p:{pool}") }
 
 impl SlotStore {
     pub fn new() -> Self { Self::default() }
 
     pub fn slot_released_notified(&self) -> tokio::sync::futures::Notified<'_> { self.slot_released.notified() }
 
-    /// Wait until any concurrency slot releases or `max_wait` (capped at 500ms) elapses.
+    /// Wait until any concurrency slot releases or `max_wait` elapses.
     pub async fn wait_for_any_slot_release(&self, max_wait: Duration) {
-        let wait = max_wait.min(Duration::from_millis(500));
-        if wait.is_zero() { return; }
+        if max_wait.is_zero() { return; }
         let notified = self.slot_released.notified();
         tokio::pin!(notified);
-        if let Err(elapsed) = tokio::time::timeout(wait, notified).await {
+        if let Err(elapsed) = tokio::time::timeout(max_wait, notified).await {
             tracing::trace!(?elapsed, "slot release wait timed out");
         }
     }
@@ -172,18 +171,20 @@ impl SlotStore {
         })
     }
 
-    pub fn enqueue_fifo_waiter(&self, pid: &ProviderId, key_alias: &str) -> FifoWaiterTicket {
-        let key = slot_key(pid, key_alias);
+    fn enqueue_fifo_key(&self, key: String) -> FifoWaiterTicket {
         let ticket_id = self.next_ticket_id.fetch_add(1, Ordering::Relaxed) + 1;
         if let Ok(mut guard) = self.inner.lock() {
             guard.fifo_queues.entry(key.clone()).or_default().push_back(ticket_id);
         }
-        FifoWaiterTicket {
-            inner: Arc::clone(&self.inner),
-            fifo_changed: Arc::clone(&self.fifo_changed),
-            key,
-            ticket_id,
-        }
+        FifoWaiterTicket { inner: Arc::clone(&self.inner), fifo_changed: Arc::clone(&self.fifo_changed), key, ticket_id }
+    }
+
+    pub fn enqueue_fifo_waiter(&self, pid: &ProviderId, key_alias: &str) -> FifoWaiterTicket {
+        self.enqueue_fifo_key(fifo_slot_key(pid, key_alias))
+    }
+
+    pub fn enqueue_pool_waiter(&self, pool: &str) -> FifoWaiterTicket {
+        self.enqueue_fifo_key(fifo_pool_key(pool))
     }
 
     pub fn is_fifo_head(&self, ticket: &FifoWaiterTicket) -> bool {
@@ -241,8 +242,9 @@ impl SlotStore {
             return true;
         }
         let key = slot_key(pid, key_alias);
+        let fkey = fifo_slot_key(pid, key_alias);
         let Ok(mut guard) = self.inner.lock() else { return false };
-        if guard.fifo_queues.get(&key).is_some_and(|q| !q.is_empty()) {
+        if guard.fifo_queues.get(&fkey).is_some_and(|q| !q.is_empty()) {
             return true;
         }
         let now = Instant::now();
@@ -376,10 +378,11 @@ pub async fn acquire_provider_slot_for_key(
     if !wait_until_slot && !allow_bounded_wait {
         return store.try_acquire_key(provider_id, key_alias, max_in_flight, stale_ms).map(Some).ok_or("CONCURRENCY_SLOT_BUSY_FAST");
     }
+    let ladder = if policy.backoff_ladder_ms().is_empty() { SLOT_CONTENTION_BACKOFF_MS.to_vec() } else { policy.backoff_ladder_ms().to_vec() };
     let plan = AcquirePlan {
-        provider_id, key_alias, max_in_flight, stale_ms, wait_until_slot,
+        provider_id, key_alias, max_in_flight, stale_ms, wait_until_slot: true,
         effective_timeout_ms: effective_acquire_timeout_ms(policy.acquire_timeout_ms(), residence_deadline),
-        ladder: policy.backoff_ladder_ms().to_vec(),
+        ladder,
     };
     wait_for_slot_lease(store, &plan).await.map(Some)
 }
