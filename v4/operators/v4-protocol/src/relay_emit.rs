@@ -4,18 +4,14 @@
 
 use crate::chat_settle::{insert_if_present, is_non_empty_str};
 use crate::content_parts::{parts_contain_image, project_parts};
-use crate::proto_tables::{json_str_or_empty, put_non_null, WireProtocol};
+use crate::proto_tables::{json_str_or_empty, parse_tool_args_object, put_non_null, WireProtocol};
 use crate::relay_codec::CanonicalReq;
 use pipeline_runtime::operators::{cmp, logic, mux};
 use serde_json::{json, Map, Value};
 
 fn parse_tool_call_args(tc: &Value) -> Value {
     let fn_obj = tc.get("function").unwrap_or(tc);
-    fn_obj
-        .get("arguments")
-        .and_then(Value::as_str)
-        .and_then(|s| serde_json::from_str(s).ok())
-        .unwrap_or_else(|| json!({}))
+    parse_tool_args_object(fn_obj.get("arguments").and_then(Value::as_str))
 }
 
 pub(crate) fn emit_chat(req: &CanonicalReq) -> Value {

@@ -70,25 +70,25 @@ fn apply_turn_route_split(
     let next_primary = preferred
         .map(str::to_owned)
         .unwrap_or_else(|| classified.primary_pool.clone());
-    let next_fallbacks = mux::gate_opt(has_main, "main".to_owned())
+    let next_secondary = mux::gate_opt(has_main, "main".to_owned())
         .into_iter()
         .chain(mux::gate_opt(has_sub, "sub".to_owned()))
         .chain(std::iter::once(classified.primary_pool.clone()))
-        .chain(classified.fallback_pools.iter().cloned())
+        .chain(classified.secondary_pools.iter().cloned())
         .filter(|pool| cmp::ne(pool.as_str(), next_primary.as_str()))
         .fold(Vec::new(), push_unique_pool);
     mux::mux2_owned(
         should_split,
         RouteClassifyOutput {
             primary_pool: next_primary,
-            fallback_pools: next_fallbacks,
+            secondary_pools: next_secondary,
             ..classified.clone()
         },
         classified,
     )
 }
 
-/// Classify an inbound request into `(primary_pool, fallback_pools, requires_vision)`.
+/// Classify an inbound request into `(primary_pool, secondary_pools, requires_vision)`.
 pub fn classify_route(
     server: &CompiledServer,
     entry_protocol: WireProtocol,
@@ -108,10 +108,10 @@ pub fn classify_route(
         .map_err(|err| format!("ROUTE_CLASSIFY_FAILED: {err}"))
 }
 
-/// Deduplicated ordered list `[primary_pool, ...fallback_pools]`.
+/// Deduplicated ordered list `[primary_pool, ...secondary_pools]`.
 pub fn ordered_pool_names(classified: &RouteClassifyOutput) -> Vec<String> {
     std::iter::once(classified.primary_pool.clone())
-        .chain(classified.fallback_pools.iter().cloned())
+        .chain(classified.secondary_pools.iter().cloned())
         .fold(Vec::new(), push_unique_pool)
 }
 

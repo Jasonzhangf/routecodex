@@ -6,7 +6,7 @@ use crate::client_project::{
     extract_canonical_parts, CHAT_TO_ANTHROPIC_STOP, CHAT_TO_GEMINI_FINISH,
 };
 use crate::content_parts::project_parts;
-use crate::proto_tables::{json_str_or_empty, WireProtocol};
+use crate::proto_tables::{json_str_or_empty, parse_tool_args_object, WireProtocol};
 use pipeline_runtime::operators::{cmp, logic, lut, mux};
 use serde_json::{json, Map, Value};
 
@@ -38,11 +38,7 @@ pub(crate) fn emit_client_anthropic(
     );
     content.extend(p.tool_calls.iter().map(|tc| {
         let fn_obj = tc.get("function").unwrap_or(tc);
-        let input_val: Value = fn_obj
-            .get("arguments")
-            .and_then(Value::as_str)
-            .and_then(|s| serde_json::from_str(s).ok())
-            .unwrap_or_else(|| json!({}));
+        let input_val: Value = parse_tool_args_object(fn_obj.get("arguments").and_then(Value::as_str));
         json!({
             "type": "tool_use",
             "id": json_str_or_empty(tc, "id"),
@@ -193,11 +189,7 @@ pub(crate) fn emit_client_gemini(
     parts.extend(p.refusal.as_deref().map(|r| json!({ "text": r })));
     parts.extend(p.tool_calls.iter().map(|tc| {
         let fn_obj = tc.get("function").unwrap_or(tc);
-        let args: Value = fn_obj
-            .get("arguments")
-            .and_then(Value::as_str)
-            .and_then(|s| serde_json::from_str(s).ok())
-            .unwrap_or_else(|| json!({}));
+        let args: Value = parse_tool_args_object(fn_obj.get("arguments").and_then(Value::as_str));
         json!({ "functionCall": { "name": json_str_or_empty(fn_obj, "name"), "args": args } })
     }));
     let finish = lut::lookup_unique(CHAT_TO_GEMINI_FINISH, |(k, _)| cmp::eq(*k, p.finish_reason))

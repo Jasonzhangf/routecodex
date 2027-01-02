@@ -316,7 +316,7 @@ fn classify_detects_all_route_pool_classes_and_priority() {
         let out = classify(body, avail);
         assert!(out.requires_vision);
         assert_eq!(out.primary_pool, "image");
-        assert_eq!(out.fallback_pools, pools(&["default", "main", "sub"]));
+        assert_eq!(out.secondary_pools, pools(&["default", "main", "sub"]));
     }
 
     // Plain string mentioning image_url must NOT trigger vision.

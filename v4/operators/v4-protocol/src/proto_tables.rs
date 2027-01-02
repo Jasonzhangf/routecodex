@@ -110,6 +110,11 @@ pub(crate) fn json_str_or_empty(val: &Value, key: &str) -> String {
         .to_owned()
 }
 
+pub(crate) fn parse_tool_args_object(raw: Option<&str>) -> Value {
+    let parsed = raw.and_then(|s| serde_json::from_str::<Value>(s).ok());
+    mux::mux_opt(parsed, Value::Object(Map::new()))
+}
+
 pub(crate) fn extract_text_from_parts(value: Option<&Value>) -> String {
     let direct = value
         .and_then(Value::as_str)

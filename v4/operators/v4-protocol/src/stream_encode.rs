@@ -386,7 +386,7 @@ pub(crate) fn finish_gemini(st: &mut EncodeState) -> Vec<SseFrame> {
         .gemini_tools
         .drain(..)
         .map(|(name, args_raw)| {
-            let args: Value = serde_json::from_str(&args_raw).unwrap_or_else(|_| json!({}));
+            let args: Value = crate::proto_tables::parse_tool_args_object(Some(args_raw.as_str()));
             json!({ "functionCall": { "name": name, "args": args } })
         })
         .collect();
