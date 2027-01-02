@@ -8,18 +8,14 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { parseCliFlags } from './lib/cli-flags.mjs';
 
-function parseArgs(argv){
-  const out={ provider:null, write:false, config:null };
-  for(let i=2;i<argv.length;i++){
-    const a=argv[i];
-    if((a==='--provider'||a==='-p') && i+1<argv.length){ out.provider=argv[++i]; continue; }
-    if(a==='--write'){ out.write=true; continue; }
-    if((a==='--config'||a==='-c') && i+1<argv.length){ out.config=argv[++i]; continue; }
-    if(a==='--help'||a==='-h'){ out.help=true; }
-  }
-  return out;
-}
+const parseArgs = (argv) => parseCliFlags(
+  argv,
+  { provider: null, write: false, config: null },
+  { '--provider': 'provider', '-p': 'provider', '--config': 'config', '-c': 'config' },
+  { '--write': 'write' },
+);
 
 function readJson(p){ try { return JSON.parse(fs.readFileSync(p,'utf8')); } catch { return null; } }
 function writeJson(p,obj){ fs.writeFileSync(p, JSON.stringify(obj,null,2)); }

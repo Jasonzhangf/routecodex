@@ -32,7 +32,7 @@ description: "查询 RouteCodex V3 的唯一 owner、模块边界、相邻调用
    ```
 
 4. 同时核对受影响 DAG、相邻调用边和资源关系；绑定缺失或冲突只阻止依赖它的修改，不扩大排查范围。
-5. 需要开发、排障或交付动作时转到 [rcc-dev-skills](../rcc-dev-skills/SKILL.md)；需要隔离实证时使用 [verify-routecodex](../verify-routecodex/SKILL.md)。
+5. 需要开发、排障或交付动作时转到 [rcc-dev-skills](../rcc-dev-skills/SKILL.md)；需要隔离实证时使用 [verify-routecodex-v4](../../../v4/.agents/skills/verify-routecodex-v4/SKILL.md)。
 
 ## 当前事实边界
 

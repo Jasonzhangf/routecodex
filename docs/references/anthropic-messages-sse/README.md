@@ -52,7 +52,7 @@ Every SSE record has an SSE event name and JSON `data`; the JSON `type` matches 
 
 ## Local source snapshots
 
-- `typescript-messages.ts`: official `anthropics/anthropic-sdk-typescript` current `messages.ts`; includes `RawMessageStreamEvent`, all current raw event and delta unions, aliases, and message shapes.
+- `typescript-messages.ts.txt`: official `anthropics/anthropic-sdk-typescript` current `messages.ts`; includes `RawMessageStreamEvent`, all current raw event and delta unions, aliases, and message shapes.
 - `python-raw-message-stream-event.py`: official Python SDK discriminated union entrypoint.
 - `python-raw-*-event.py`: official Python SDK event component types.
 - `python-stream-accumulator.py`: official Python SDK accumulation/order behavior, including cumulative usage replacement and event-order checks.

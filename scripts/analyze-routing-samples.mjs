@@ -13,6 +13,7 @@ import { execSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { extractSampleRequestId } from './lib/json-sample-walk.mjs';
 
 const args = process.argv.slice(2);
 const options = {
@@ -60,12 +61,6 @@ function extractTimestamp(filePath) {
   const m = base.match(/req_(\d+)_/);
   if (!m) return 0;
   return Number(m[1]);
-}
-
-function extractRequestId(filePath) {
-  const base = path.basename(filePath);
-  const m = base.match(/^(req_\d+_[^_]+)/);
-  return m ? m[1] : base;
 }
 
 function safeText(content) {
@@ -151,7 +146,7 @@ async function main() {
     if (calls.length) {
       withAssistantTools += 1;
       const snippet = lastUserText(messages);
-      const reqId = extractRequestId(filePath);
+      const reqId = extractSampleRequestId(filePath);
       for (const call of calls) {
         const canonical = canonicalizeToolName(call.name);
         const parsedArguments = parseArguments(call.arguments);

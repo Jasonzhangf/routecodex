@@ -4,5 +4,21 @@
   "operators": "v4/operators",
   "config": "v4/config",
   "blackbox_test_command": "bash v4/.agents/skills/verify-routecodex-v4/scripts/verify-v4.sh all",
-  "verification_skill": "v4/.agents/skills/verify-routecodex-v4"
+  "verification_skill": "v4/.agents/skills/verify-routecodex-v4",
+  "zero_debt": true,
+  "bloat_budget": {
+    "max_prod_loc": 27500,
+    "max_direct_dependencies": 20,
+    "max_test_to_prod_ratio": 0.8,
+    "forbidden_file_patterns": [
+      "*_part[0-9]*",
+      "*_helpers.*",
+      "*_utils.*"
+    ],
+    "max_shell_ratio": 0.25,
+    "table_row_limits": {
+      "warn": 80,
+      "block": 120
+    }
+  }
 }

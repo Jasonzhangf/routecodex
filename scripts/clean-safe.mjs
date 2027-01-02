@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { isPidAlive, readProcessCommand } from './lib/process-inspect.mjs';
 
 const cwd = process.cwd();
 const distDir = path.join(cwd, 'dist');
@@ -40,31 +40,6 @@ function resolveConfigPath() {
     return path.resolve(explicit);
   }
   return path.join(os.homedir(), '.rcc', 'config.json');
-}
-
-function isPidAlive(pid) {
-  if (!Number.isFinite(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function readProcessCommand(pid) {
-  if (process.platform === 'win32') {
-    return '';
-  }
-  try {
-    const result = spawnSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' });
-    if (result.error || Number(result.status ?? 0) !== 0) {
-      return '';
-    }
-    return String(result.stdout || '').trim();
-  } catch {
-    return '';
-  }
 }
 
 function shouldPreserveDistForRunningServer() {

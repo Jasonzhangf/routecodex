@@ -52,7 +52,7 @@
 | 非运行时代码 | D1、D2、D3/D4（如相关）、D5（受影响测试、编译、scoped consumer） |
 | 运行时行为 | D1-D6；受影响测试、公开入口黑盒、必要时 build/install/restart、health、同入口 replay、样本审计 |
 | 协议字段 / 错误 / Provider 健康 / 恢复 | 运行时档位 + 原始样本对照、同一 Provider 身份验证、错误终态与幂等矩阵证据 |
-| 面向用户的 Feature | 运行时档位 + 更新 `.agents/skills/verify-routecodex/features/` 并完成隔离 Launch → Doctor → Drive → Evidence → Cleanup |
+| 面向用户的 Feature | 运行时档位 + 更新 `v4/.agents/skills/verify-routecodex-v4/features/` 并完成隔离 Launch → Doctor → Drive → Evidence → Cleanup |
 | Chip / 规则表 / 接线 | D1、D2、D5（`chip-change-gate` 双路红绿、registry/reuse/zero-branch、`chip-netlist build --strict`） |
 
 ## 默认闭环顺序

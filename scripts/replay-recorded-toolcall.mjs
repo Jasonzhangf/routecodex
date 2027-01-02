@@ -130,7 +130,7 @@ async function runTool(toolCall) {
     if (Array.isArray(cmd)) {
       return await execSpawn(cmd[0], cmd.slice(1));
     } else if (typeof cmd === 'string') {
-      return await execShell(cmd);
+      return await execSpawn('bash', ['-lc', cmd]);
     }
     return { output: 'unsupported command format' };
   }
@@ -143,17 +143,6 @@ async function runTool(toolCall) {
 async function execSpawn(bin, args) {
   return await new Promise(resolve => {
     const p = spawn(bin, Array.isArray(args) ? args : [], { stdio: ['ignore', 'pipe', 'pipe'] });
-    let out = '', err = '';
-    p.stdout.on('data', d => out += String(d));
-    p.stderr.on('data', d => err += String(d));
-    p.on('close', code => resolve({ code, stdout: out, stderr: err }));
-    p.on('error', e => resolve({ error: String(e) }));
-  });
-}
-
-async function execShell(cmd) {
-  return await new Promise(resolve => {
-    const p = spawn('bash', ['-lc', cmd], { stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '', err = '';
     p.stdout.on('data', d => out += String(d));
     p.stderr.on('data', d => err += String(d));

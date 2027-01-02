@@ -118,17 +118,9 @@ function inIgnoredSubdir(filePath) {
   return parts.includes(SKIP_SUBDIR) || parts.includes(GOLD_SUBDIR);
 }
 
-async function moveIntoSkip(filePath) {
+async function moveIntoSubdir(filePath, subdir) {
   const rel = path.relative(ROOT, filePath);
-  const target = path.join(ROOT, SKIP_SUBDIR, rel);
-  await fs.mkdir(path.dirname(target), { recursive: true });
-  await fs.rename(filePath, target);
-  return target;
-}
-
-async function moveIntoGold(filePath) {
-  const rel = path.relative(ROOT, filePath);
-  const target = path.join(ROOT, GOLD_SUBDIR, rel);
+  const target = path.join(ROOT, subdir, rel);
   await fs.mkdir(path.dirname(target), { recursive: true });
   await fs.rename(filePath, target);
   return target;
@@ -190,7 +182,7 @@ async function main() {
   let movedGold = 0;
   for (const item of shape) {
     try {
-      await moveIntoGold(item.file);
+      await moveIntoSubdir(item.file, GOLD_SUBDIR);
       movedGold += 1;
     } catch {
       // best-effort
@@ -200,7 +192,7 @@ async function main() {
   let movedSkip = 0;
   for (const item of nonShape) {
     try {
-      await moveIntoSkip(item.file);
+      await moveIntoSubdir(item.file, SKIP_SUBDIR);
       movedSkip += 1;
     } catch {
       // best-effort
